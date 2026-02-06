@@ -1,0 +1,410 @@
+"""
+Main application window.
+
+Orchestrates all UI components: drop zone, question list, editor, preview,
+and export actions. Manages the Gemini API calls in a background thread.
+"""
+
+from __future__ import annotations
+
+import logging
+import traceback
+from pathlib import Path
+from typing import Optional
+
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QObject
+from PyQt6.QtGui import QAction, QIcon
+from PyQt6.QtWidgets import (
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
+    QToolBar, QStatusBar, QFileDialog, QMessageBox, QProgressBar,
+    QLabel, QTabWidget, QApplication, QPushButton, QInputDialog,
+)
+
+from config import load_settings, save_settings, APP_NAME, APP_VERSION
+from models.question import Question
+from services.gemini_service import GeminiService
+from services.image_service import ImageService
+from services.docx_service import DocxService
+from ui.drop_zone import DropZone
+from ui.preview_widget import PreviewWidget
+from ui.editor_widget import EditorWidget
+from ui.question_list import QuestionListWidget
+from ui.settings_dialog import SettingsDialog
+from ui.styles import MAIN_STYLESHEET
+
+logger = logging.getLogger(__name__)
+
+
+# ────────────────────────────────────────────────────────────────────
+# Background worker for Gemini API calls
+# ────────────────────────────────────────────────────────────────────
+
+class _GeminiWorkerSignals(QObject):
+    """Signals for the Gemini background worker."""
+    finished = pyqtSignal(object)    # Question
+    error = pyqtSignal(str)          # error message
+
+
+class GeminiWorker(QThread):
+    """Runs Gemini extraction in a background thread."""
+
+    def __init__(
+        self,
+        gemini_service: GeminiService,
+        image_service: ImageService,
+        image_path: Path,
+    ):
+        super().__init__()
+        self.signals = _GeminiWorkerSignals()
+        self._gemini = gemini_service
+        self._image_svc = image_service
+        self._image_path = image_path
+
+    def run(self) -> None:
+        try:
+            # Step 1: Extract question via Gemini
+            question = self._gemini.extract_question(self._image_path)
+
+            # Step 2: Crop image regions (options & figures)
+            self._image_svc.process_question(question)
+
+            self.signals.finished.emit(question)
+        except Exception as exc:
+            logger.error("Gemini worker error: %s", exc, exc_info=True)
+            self.signals.error.emit(str(exc))
+
+
+# ────────────────────────────────────────────────────────────────────
+# Main Window
+# ────────────────────────────────────────────────────────────────────
+
+class MainWindow(QMainWindow):
+    """Central application window."""
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
+        self.setMinimumSize(1100, 700)
+        self.resize(1280, 780)
+
+        # Load settings
+        self._settings = load_settings()
+
+        # Services
+        self._gemini = GeminiService(
+            api_key=self._settings.get("gemini_api_key", ""),
+            model_name=self._settings.get("gemini_model", "gemini-2.5-flash"),
+        )
+        self._image_svc = ImageService()
+        self._docx_svc = self._create_docx_service()
+
+        # State
+        self._questions: dict[str, Question] = {}  # id -> Question
+        self._active_worker: Optional[GeminiWorker] = None
+
+        # Build UI
+        self._setup_toolbar()
+        self._setup_central_widget()
+        self._setup_statusbar()
+        self.setStyleSheet(MAIN_STYLESHEET)
+
+    # ── Service factory ────────────────────────────────────────
+
+    def _create_docx_service(self) -> DocxService:
+        return DocxService(
+            font_name=self._settings.get("font_name", "Times New Roman"),
+            font_size_pt=self._settings.get("font_size_pt", 11),
+            max_image_width_inches=self._settings.get("max_image_width_inches", 2.8),
+            option_columns=self._settings.get("option_columns", 2),
+        )
+
+    # ── Toolbar ────────────────────────────────────────────────
+
+    def _setup_toolbar(self) -> None:
+        toolbar = QToolBar("Main Toolbar")
+        toolbar.setMovable(False)
+        self.addToolBar(toolbar)
+
+        # App title
+        title_label = QLabel(f"  {APP_NAME}  ")
+        title_label.setStyleSheet(
+            "color: white; font-weight: bold; font-size: 15px; margin-right: 16px;"
+        )
+        toolbar.addWidget(title_label)
+
+        toolbar.addSeparator()
+
+        # Actions
+        self._act_new = QAction("New Paper", self)
+        self._act_new.setToolTip("Clear all questions and start fresh")
+        self._act_new.triggered.connect(self._on_new_paper)
+        toolbar.addAction(self._act_new)
+
+        self._act_export = QAction("Export DOCX", self)
+        self._act_export.setToolTip("Generate and save the exam paper as DOCX")
+        self._act_export.triggered.connect(self._on_export_docx)
+        toolbar.addAction(self._act_export)
+
+        toolbar.addSeparator()
+
+        self._act_settings = QAction("Settings", self)
+        self._act_settings.setToolTip("Configure API key and export settings")
+        self._act_settings.triggered.connect(self._on_open_settings)
+        toolbar.addAction(self._act_settings)
+
+    # ── Central Widget ─────────────────────────────────────────
+
+    def _setup_central_widget(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        main_layout = QHBoxLayout(central)
+        main_layout.setContentsMargins(8, 8, 8, 8)
+        main_layout.setSpacing(8)
+
+        # ── Left panel: Question list + drop zone ──────────────
+        left_panel = QWidget()
+        left_layout = QVBoxLayout(left_panel)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(8)
+
+        self._drop_zone = DropZone()
+        self._drop_zone.image_dropped.connect(self._on_image_dropped)
+        left_layout.addWidget(self._drop_zone)
+
+        # Progress indicator
+        self._progress = QProgressBar()
+        self._progress.setRange(0, 0)  # indeterminate
+        self._progress.setVisible(False)
+        self._progress.setFixedHeight(20)
+        left_layout.addWidget(self._progress)
+
+        self._status_label = QLabel("")
+        self._status_label.setObjectName("muted")
+        self._status_label.setVisible(False)
+        left_layout.addWidget(self._status_label)
+
+        self._question_list = QuestionListWidget()
+        self._question_list.question_selected.connect(self._on_question_selected)
+        self._question_list.delete_requested.connect(self._on_question_delete)
+        left_layout.addWidget(self._question_list, stretch=1)
+
+        # ── Right panel: Editor + Preview tabs ─────────────────
+        right_panel = QWidget()
+        right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+
+        self._tabs = QTabWidget()
+
+        # Editor tab
+        self._editor = EditorWidget()
+        self._editor.question_updated.connect(self._on_question_updated)
+        self._tabs.addTab(self._editor, "Edit")
+
+        # Preview tab
+        self._preview = PreviewWidget()
+        self._tabs.addTab(self._preview, "Preview")
+
+        right_layout.addWidget(self._tabs)
+
+        # ── Splitter ───────────────────────────────────────────
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(left_panel)
+        splitter.addWidget(right_panel)
+        splitter.setSizes([340, 740])
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+
+        main_layout.addWidget(splitter)
+
+    # ── Status Bar ─────────────────────────────────────────────
+
+    def _setup_statusbar(self) -> None:
+        self._statusbar = QStatusBar()
+        self.setStatusBar(self._statusbar)
+        self._statusbar.showMessage("Ready — drop an image to get started")
+
+    # ── Slot: Image dropped ────────────────────────────────────
+
+    def _on_image_dropped(self, file_path: str) -> None:
+        """Handle a new image being uploaded via drop zone."""
+        path = Path(file_path)
+        if not path.exists():
+            QMessageBox.warning(self, "File Not Found", f"Cannot find: {file_path}")
+            return
+
+        # Check API key
+        if not self._settings.get("gemini_api_key"):
+            reply = QMessageBox.question(
+                self,
+                "API Key Required",
+                "No Gemini API key is configured. Open settings now?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self._on_open_settings()
+            return
+
+        # Start background worker
+        self._set_processing(True, f"Processing {path.name}...")
+        self._active_worker = GeminiWorker(self._gemini, self._image_svc, path)
+        self._active_worker.signals.finished.connect(self._on_extraction_done)
+        self._active_worker.signals.error.connect(self._on_extraction_error)
+        self._active_worker.start()
+
+    # ── Slot: Extraction complete ──────────────────────────────
+
+    def _on_extraction_done(self, question: Question) -> None:
+        """Handle successful question extraction."""
+        self._set_processing(False)
+        question.number = self._question_list.count() + 1
+
+        # Store and display
+        self._questions[question.id] = question
+        self._question_list.add_question(question)
+        self._editor.load_question(question)
+        self._preview.show_question(question)
+        self._tabs.setCurrentIndex(0)  # Show editor
+
+        self._statusbar.showMessage(
+            f"Extracted Q{question.number} — {len(question.options)} options, "
+            f"{len(question.figures)} figure(s)"
+        )
+        self._drop_zone.reset()
+
+    def _on_extraction_error(self, error_msg: str) -> None:
+        """Handle extraction failure."""
+        self._set_processing(False)
+        self._statusbar.showMessage("Extraction failed")
+        QMessageBox.critical(
+            self,
+            "Extraction Error",
+            f"Failed to extract question:\n\n{error_msg}",
+        )
+
+    # ── Slot: Question list selection ──────────────────────────
+
+    def _on_question_selected(self, question_id: str) -> None:
+        """Load a question into the editor and preview when selected."""
+        q = self._questions.get(question_id)
+        if q:
+            self._editor.load_question(q)
+            self._preview.show_question(q)
+
+    def _on_question_delete(self, question_id: str) -> None:
+        """Delete a question after confirmation."""
+        reply = QMessageBox.question(
+            self,
+            "Delete Question",
+            "Are you sure you want to remove this question?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._questions.pop(question_id, None)
+            self._question_list.remove_question(question_id)
+            self._editor.clear()
+            self._preview.clear()
+            self._statusbar.showMessage("Question deleted")
+
+    def _on_question_updated(self, question: Question) -> None:
+        """Update preview and list when the editor modifies a question."""
+        self._questions[question.id] = question
+        self._question_list.update_question(question)
+        self._preview.show_question(question)
+
+    # ── Slot: Export DOCX ──────────────────────────────────────
+
+    def _on_export_docx(self) -> None:
+        """Generate and save the DOCX file."""
+        questions = self._question_list.get_ordered_questions()
+        if not questions:
+            QMessageBox.information(
+                self, "No Questions", "Add at least one question before exporting."
+            )
+            return
+
+        # Ask for title
+        title, ok = QInputDialog.getText(
+            self, "Paper Title", "Enter the exam paper title:",
+            text="Examination Paper",
+        )
+        if not ok:
+            return
+
+        # File save dialog
+        default_dir = self._settings.get("default_export_dir", str(Path.home()))
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save DOCX",
+            str(Path(default_dir) / "exam_paper.docx"),
+            "Word Document (*.docx);;All Files (*)",
+        )
+        if not path:
+            return
+
+        try:
+            # Recreate DOCX service with latest settings
+            self._docx_svc = self._create_docx_service()
+            self._docx_svc.generate(
+                questions=questions,
+                output_path=Path(path),
+                title=title,
+            )
+            self._statusbar.showMessage(f"Exported {len(questions)} questions to {path}")
+            QMessageBox.information(
+                self,
+                "Export Complete",
+                f"Paper saved successfully!\n\n{path}",
+            )
+        except Exception as exc:
+            logger.error("DOCX export error: %s", exc, exc_info=True)
+            QMessageBox.critical(
+                self,
+                "Export Error",
+                f"Failed to generate DOCX:\n\n{exc}",
+            )
+
+    # ── Slot: New Paper ────────────────────────────────────────
+
+    def _on_new_paper(self) -> None:
+        """Clear all questions and start fresh."""
+        if self._questions:
+            reply = QMessageBox.question(
+                self,
+                "New Paper",
+                "This will remove all questions. Continue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+
+        self._questions.clear()
+        self._question_list.clear_all()
+        self._editor.clear()
+        self._preview.clear()
+        self._drop_zone.reset()
+        self._statusbar.showMessage("Ready — drop an image to get started")
+
+    # ── Slot: Settings ─────────────────────────────────────────
+
+    def _on_open_settings(self) -> None:
+        """Open the settings dialog."""
+        dialog = SettingsDialog(self)
+        if dialog.exec():
+            self._settings = dialog.get_settings()
+            # Update services with new settings
+            self._gemini.update_api_key(self._settings.get("gemini_api_key", ""))
+            self._gemini.update_model(self._settings.get("gemini_model", "gemini-2.5-flash"))
+            self._docx_svc = self._create_docx_service()
+            self._statusbar.showMessage("Settings saved")
+
+    # ── Helpers ────────────────────────────────────────────────
+
+    def _set_processing(self, active: bool, message: str = "") -> None:
+        """Show/hide processing indicators."""
+        self._progress.setVisible(active)
+        self._status_label.setText(message)
+        self._status_label.setVisible(active)
+        self._drop_zone.setEnabled(not active)
+        if active:
+            self._statusbar.showMessage(message)

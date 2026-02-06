@@ -1,0 +1,71 @@
+"""
+Easy Paper — Application Entry Point
+
+Launches the PyQt6 desktop application for converting scanned exam
+questions into formatted DOCX papers using Google Gemini Vision AI.
+"""
+
+import sys
+import logging
+from pathlib import Path
+
+from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import Qt
+
+from ui.main_window import MainWindow
+from config import APP_NAME, TEMP_DIR
+
+
+def setup_logging() -> None:
+    """Configure application-wide logging."""
+    log_dir = Path.home() / ".easy_paper" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / "easy_paper.log"
+
+    logging.basicConfig(
+        level=logging.DEBUG,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        handlers=[
+            logging.FileHandler(log_file, encoding="utf-8"),
+            logging.StreamHandler(sys.stdout),
+        ],
+    )
+    # Quiet down noisy libraries
+    logging.getLogger("PIL").setLevel(logging.WARNING)
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
+    logging.getLogger("google").setLevel(logging.WARNING)
+
+
+def main() -> None:
+    """Application entry point."""
+    setup_logging()
+    logger = logging.getLogger(__name__)
+    logger.info("Starting %s", APP_NAME)
+
+    # Enable high-DPI scaling
+    QApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+    )
+
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName("EasyPaper")
+
+    window = MainWindow()
+    window.show()
+
+    exit_code = app.exec()
+
+    # Cleanup temp files
+    try:
+        for f in TEMP_DIR.glob("*"):
+            f.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+    logger.info("Application exited with code %d", exit_code)
+    sys.exit(exit_code)
+
+
+if __name__ == "__main__":
+    main()

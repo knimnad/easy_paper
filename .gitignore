@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.spec.bak
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Environment
+.env
+venv/
+.venv/
+
+# App temp files
+temp/
+*.log
+
+# PyInstaller
+*.manifest
+*.exe
+
+# OS
+Thumbs.db
+.DS_Store
+desktop.ini
