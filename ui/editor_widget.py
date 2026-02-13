@@ -3,46 +3,52 @@ Rich text editor widget for manually editing question content.
 
 Provides a structured form with fields for question text and each option,
 allowing teachers to correct OCR errors, fix LaTeX, or change option text
-before exporting to DOCX.
+before exporting to DOCX. Supports drag-and-drop reordering of options
+and figures. Ctrl+V pastes images from clipboard into figures or options.
 """
 
 from __future__ import annotations
 
+import shutil
+import uuid
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import pyqtSignal, Qt
-from PyQt6.QtGui import QFont, QPixmap
+from PyQt6.QtCore import pyqtSignal, Qt, QSize
+from PyQt6.QtGui import QFont, QPixmap, QKeyEvent, QKeySequence
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
-    QLineEdit, QGroupBox, QScrollArea, QFrame, QPushButton,
-    QSizePolicy, QComboBox,
+    QLineEdit, QScrollArea, QFrame, QPushButton,
+    QComboBox, QListWidget, QListWidgetItem, QAbstractItemView,
+    QFileDialog, QSizePolicy,
 )
 
-from models.question import Question, OptionItem, OptionType
+from config import TEMP_DIR
+from models.question import Question, OptionItem, OptionType, Figure
+from ui.clipboard_utils import save_clipboard_image
+
+
+LABEL_LETTERS = ["A", "B", "C", "D", "E"]
 
 
 class OptionEditor(QFrame):
-    """Editor for a single option (text input or image display)."""
+    """Editor for a single option (text input or image display).
+    When in Image mode, Ctrl+V pastes an image from clipboard."""
 
     changed = pyqtSignal()
 
-    def __init__(self, label: str, parent=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self._label = label
         self._option_type = OptionType.TEXT
         self._image_path: Optional[Path] = None
+        self.setMinimumHeight(32)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._setup_ui()
 
     def _setup_ui(self) -> None:
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(8)
-
-        # Label
-        lbl = QLabel(f"<b>{self._label}.</b>")
-        lbl.setFixedWidth(28)
-        layout.addWidget(lbl)
 
         # Type selector
         self._type_combo = QComboBox()
@@ -53,22 +59,71 @@ class OptionEditor(QFrame):
 
         # Text input
         self._text_edit = QLineEdit()
-        self._text_edit.setPlaceholderText(f"Option {self._label} text (LaTeX ok: $...$)")
+        self._text_edit.setPlaceholderText("Option text (LaTeX ok: $...$)")
         self._text_edit.textChanged.connect(lambda: self.changed.emit())
         layout.addWidget(self._text_edit, stretch=1)
 
-        # Image preview (hidden by default)
-        self._image_label = QLabel("[No image]")
+        # Image preview and browse (hidden by default)
+        self._image_label = QLabel("[No image — Browse or Ctrl+V]")
         self._image_label.setFixedHeight(40)
         self._image_label.setVisible(False)
         layout.addWidget(self._image_label)
+
+        self._image_browse_btn = QPushButton("Browse...")
+        self._image_browse_btn.setObjectName("btnSecondary")
+        self._image_browse_btn.setVisible(False)
+        self._image_browse_btn.clicked.connect(self._on_browse_image)
+        layout.addWidget(self._image_browse_btn)
+
+    # ── Ctrl+V paste ───────────────────────────────────────────
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.matches(QKeySequence.StandardKey.Paste) and self._option_type == OptionType.IMAGE:
+            self._paste_image()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _paste_image(self) -> None:
+        """Paste image from clipboard for this option."""
+        try:
+            saved = save_clipboard_image(prefix="opt")
+            if saved and saved.exists():
+                self._image_path = saved
+                pix = QPixmap(str(self._image_path))
+                scaled = pix.scaledToHeight(36, Qt.TransformationMode.SmoothTransformation)
+                self._image_label.setPixmap(scaled)
+                self.changed.emit()
+        except Exception:
+            pass  # never crash on paste
+
+    # ── Type change ────────────────────────────────────────────
 
     def _on_type_changed(self, index: int) -> None:
         is_image = index == 1
         self._option_type = OptionType.IMAGE if is_image else OptionType.TEXT
         self._text_edit.setVisible(not is_image)
         self._image_label.setVisible(is_image)
+        self._image_browse_btn.setVisible(is_image)
         self.changed.emit()
+
+    def _on_browse_image(self) -> None:
+        """Open file dialog to set option image."""
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Option Image", "",
+            "Images (*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp);;All Files (*)"
+        )
+        if path:
+            src = Path(path)
+            if src.exists():
+                TEMP_DIR.mkdir(parents=True, exist_ok=True)
+                dest = TEMP_DIR / f"opt_{uuid.uuid4().hex[:8]}.png"
+                shutil.copy2(src, dest)
+                self._image_path = dest
+                pix = QPixmap(str(self._image_path))
+                scaled = pix.scaledToHeight(36, Qt.TransformationMode.SmoothTransformation)
+                self._image_label.setPixmap(scaled)
+            self.changed.emit()
 
     def load_option(self, opt: OptionItem) -> None:
         """Populate from an OptionItem."""
@@ -77,9 +132,7 @@ class OptionEditor(QFrame):
             self._image_path = opt.image_path
             if opt.image_path and opt.image_path.exists():
                 pix = QPixmap(str(opt.image_path))
-                scaled = pix.scaledToHeight(
-                    36, Qt.TransformationMode.SmoothTransformation
-                )
+                scaled = pix.scaledToHeight(36, Qt.TransformationMode.SmoothTransformation)
                 self._image_label.setPixmap(scaled)
             else:
                 self._image_label.setText("[Image not found]")
@@ -87,19 +140,106 @@ class OptionEditor(QFrame):
             self._type_combo.setCurrentIndex(0)
             self._text_edit.setText(opt.text)
 
-    def to_option_item(self) -> OptionItem:
-        """Export current state as an OptionItem."""
+    def to_option_item(self, label: str) -> OptionItem:
+        """Export current state as an OptionItem with given label."""
         return OptionItem(
-            label=self._label,
+            label=label,
             option_type=self._option_type,
             text=self._text_edit.text() if self._option_type == OptionType.TEXT else "",
             image_path=self._image_path if self._option_type == OptionType.IMAGE else None,
         )
 
 
+class FigureItemWidget(QFrame):
+    """Widget for a single figure in the figures list."""
+
+    delete_requested = pyqtSignal()
+
+    def __init__(self, fig: Figure, parent=None):
+        super().__init__(parent)
+        self._fig = fig
+        self._setup_ui()
+
+    def _setup_ui(self) -> None:
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(4, 2, 4, 2)
+        layout.setSpacing(8)
+
+        # Thumbnail
+        self._thumb = QLabel()
+        self._thumb.setFixedSize(48, 48)
+        self._thumb.setStyleSheet("background: #2a2a2a; border-radius: 4px;")
+        self._thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._update_thumb()
+        layout.addWidget(self._thumb)
+
+        # Caption
+        self._caption = QLabel(self._fig.caption or "Figure")
+        self._caption.setObjectName("muted")
+        layout.addWidget(self._caption, stretch=1)
+
+        # Delete button
+        self._del_btn = QPushButton("\u2715")
+        self._del_btn.setFixedSize(24, 24)
+        self._del_btn.setObjectName("btnDanger")
+        self._del_btn.setToolTip("Remove figure")
+        self._del_btn.clicked.connect(self._on_delete)
+        layout.addWidget(self._del_btn)
+
+    def _on_delete(self) -> None:
+        self.delete_requested.emit()
+
+    def _update_thumb(self) -> None:
+        if self._fig.image_path and self._fig.image_path.exists():
+            pix = QPixmap(str(self._fig.image_path))
+            scaled = pix.scaled(
+                44, 44, Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation
+            )
+            self._thumb.setPixmap(scaled)
+        else:
+            self._thumb.setText("?")
+
+
+class PasteFigureListWidget(QListWidget):
+    """QListWidget that accepts Ctrl+V to paste a figure image.
+    Shows a hint when focused so users know they can paste."""
+
+    paste_requested = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        # Placeholder text when empty
+        self._placeholder = "Click here, then Ctrl+V to paste a figure image"
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.matches(QKeySequence.StandardKey.Paste):
+            self.paste_requested.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        """Ensure we grab focus when clicked (even on empty area)."""
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        super().mousePressEvent(event)
+
+    def paintEvent(self, event) -> None:
+        """Draw placeholder text when list is empty."""
+        super().paintEvent(event)
+        if self.count() == 0:
+            from PyQt6.QtGui import QPainter, QColor
+            painter = QPainter(self.viewport())
+            painter.setPen(QColor(150, 150, 150))
+            painter.drawText(self.viewport().rect(), Qt.AlignmentFlag.AlignCenter, self._placeholder)
+            painter.end()
+
+
 class EditorWidget(QWidget):
     """
-    Full question editor with question text and A-E option editors.
+    Full question editor with question text, options (drag-drop reorderable),
+    and figures (add/remove/reorder). Ctrl+V pastes images contextually.
 
     Signals:
         question_updated(Question): Emitted when any field changes.
@@ -110,8 +250,9 @@ class EditorWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._current_question: Optional[Question] = None
-        self._option_editors: list[OptionEditor] = []
-        self._loading = False  # Guard against signal feedback loop
+        self._option_list: Optional[QListWidget] = None
+        self._figure_list: Optional[PasteFigureListWidget] = None
+        self._loading = False
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -123,15 +264,14 @@ class EditorWidget(QWidget):
         header.setObjectName("subheading")
         layout.addWidget(header)
 
-        # Scroll area for the editor fields
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         layout.addWidget(scroll)
 
         container = QWidget()
-        self._form_layout = QVBoxLayout(container)
-        self._form_layout.setSpacing(10)
+        form = QVBoxLayout(container)
+        form.setSpacing(10)
         scroll.setWidget(container)
 
         # Question number
@@ -143,10 +283,10 @@ class EditorWidget(QWidget):
         self._num_edit.textChanged.connect(self._on_field_changed)
         num_row.addWidget(self._num_edit)
         num_row.addStretch()
-        self._form_layout.addLayout(num_row)
+        form.addLayout(num_row)
 
         # Question text
-        self._form_layout.addWidget(QLabel("Question Text:"))
+        form.addWidget(QLabel("Question Text:"))
         self._text_edit = QTextEdit()
         self._text_edit.setPlaceholderText(
             "Enter question text here. Use $...$ for LaTeX math."
@@ -154,25 +294,139 @@ class EditorWidget(QWidget):
         self._text_edit.setMaximumHeight(120)
         self._text_edit.setFont(QFont("Segoe UI", 11))
         self._text_edit.textChanged.connect(self._on_field_changed)
-        self._form_layout.addWidget(self._text_edit)
+        form.addWidget(self._text_edit)
 
-        # Options A-E
-        self._form_layout.addWidget(QLabel("Options:"))
-        for label in ["A", "B", "C", "D", "E"]:
-            editor = OptionEditor(label)
-            editor.changed.connect(self._on_field_changed)
-            self._option_editors.append(editor)
-            self._form_layout.addWidget(editor)
+        # Figures section
+        fig_label = QLabel("Figures (drag to reorder, Ctrl+V to paste):")
+        form.addWidget(fig_label)
+        fig_row = QHBoxLayout()
+        self._add_fig_btn = QPushButton("+ Add Figure")
+        self._add_fig_btn.setObjectName("btnSecondary")
+        self._add_fig_btn.clicked.connect(self._on_add_figure)
+        fig_row.addWidget(self._add_fig_btn)
 
-        self._form_layout.addStretch()
+        self._paste_fig_btn = QPushButton("Paste Image (Ctrl+V)")
+        self._paste_fig_btn.setObjectName("btnSecondary")
+        self._paste_fig_btn.setToolTip("Paste a figure image from clipboard")
+        self._paste_fig_btn.clicked.connect(self._on_paste_figure)
+        fig_row.addWidget(self._paste_fig_btn)
+
+        fig_row.addStretch()
+        form.addLayout(fig_row)
+
+        self._figure_list = PasteFigureListWidget()
+        self._figure_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self._figure_list.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self._figure_list.setMaximumHeight(120)
+        self._figure_list.setMinimumHeight(60)
+        self._figure_list.setStyleSheet(
+            "PasteFigureListWidget:focus { border: 2px solid #4A90D9; }"
+        )
+        self._figure_list.paste_requested.connect(self._on_paste_figure)
+        form.addWidget(self._figure_list)
+
+        # Options section
+        opt_header = QHBoxLayout()
+        opt_header.addWidget(QLabel("Options (drag to reorder):"))
+        opt_header.addStretch()
+        self._add_opt_btn = QPushButton("+ Add Option")
+        self._add_opt_btn.setObjectName("btnSecondary")
+        self._add_opt_btn.clicked.connect(self._on_add_option)
+        opt_header.addWidget(self._add_opt_btn)
+        form.addLayout(opt_header)
+
+        self._option_list = QListWidget()
+        self._option_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self._option_list.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self._option_list.setMinimumHeight(220)
+        form.addWidget(self._option_list)
+
+        form.addStretch()
+
+    # ── Paste figure via Ctrl+V on figure list ─────────────────
+
+    def _on_paste_figure(self) -> None:
+        """Paste a figure image from clipboard (triggered by Ctrl+V on figure list)."""
+        try:
+            if self._current_question is None:
+                return
+            saved = save_clipboard_image(prefix="fig")
+            if saved and saved.exists():
+                fig = Figure(bbox=None, image_path=saved, caption="")
+                self._current_question.figures.append(fig)
+                self._sync_figure_list()
+                self._on_field_changed()
+        except Exception:
+            pass  # never crash on paste
+
+    # ── Add option / figure ────────────────────────────────────
+
+    def _on_add_option(self) -> None:
+        """Add a new blank option to the list."""
+        if self._current_question is None:
+            return
+        item = QListWidgetItem()
+        editor = OptionEditor()
+        editor.changed.connect(self._on_field_changed)
+        item.setSizeHint(editor.sizeHint().expandedTo(editor.minimumSizeHint()))
+        self._option_list.addItem(item)
+        self._option_list.setItemWidget(item, editor)
+        self._on_field_changed()
+
+    def _on_add_figure(self) -> None:
+        """Open file dialog to add a figure image."""
+        if self._current_question is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Add Figure Image", "",
+            "Images (*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp);;All Files (*)"
+        )
+        if not path:
+            return
+        src = Path(path)
+        if not src.exists():
+            return
+
+        TEMP_DIR.mkdir(parents=True, exist_ok=True)
+        dest = TEMP_DIR / f"{self._current_question.id}_fig_manual_{len(self._current_question.figures)}.png"
+        shutil.copy2(src, dest)
+
+        fig = Figure(bbox=None, image_path=dest, caption="")
+        self._current_question.figures.append(fig)
+        self._sync_figure_list()
+        self._on_field_changed()
+
+    def _sync_figure_list(self) -> None:
+        """Repopulate figure list from current question."""
+        if not self._figure_list or not self._current_question:
+            return
+        self._figure_list.clear()
+        for fig in self._current_question.figures:
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, id(fig))
+            widget = FigureItemWidget(fig)
+            widget.delete_requested.connect(lambda w=widget: self._on_figure_delete(w))
+            item.setSizeHint(QSize(200, 56))
+            self._figure_list.addItem(item)
+            self._figure_list.setItemWidget(item, widget)
+
+    def _on_figure_delete(self, widget: FigureItemWidget) -> None:
+        """Remove figure when delete button is clicked."""
+        if not self._current_question or not self._figure_list:
+            return
+        for i in range(self._figure_list.count()):
+            item = self._figure_list.item(i)
+            if self._figure_list.itemWidget(item) is widget:
+                fig_id = item.data(Qt.ItemDataRole.UserRole)
+                self._current_question.figures = [f for f in self._current_question.figures if id(f) != fig_id]
+                self._sync_figure_list()
+                self._on_field_changed()
+                return
 
     # ── Public API ─────────────────────────────────────────────
 
     def load_question(self, question: Question) -> None:
         """Populate the editor with a Question's data."""
-        # Block signals while loading to prevent the feedback loop where
-        # setting a field triggers _on_field_changed → get_question() which
-        # reads still-empty fields and overwrites the question with blanks.
         self._loading = True
         try:
             self._current_question = question
@@ -180,36 +434,52 @@ class EditorWidget(QWidget):
             self._num_edit.setText(str(question.number) if question.number > 0 else "")
             self._text_edit.setPlainText(question.text)
 
+            # Load figures
+            self._sync_figure_list()
+
             # Load options
-            for i, editor in enumerate(self._option_editors):
-                if i < len(question.options):
-                    editor.load_option(question.options[i])
-                    editor.setVisible(True)
-                else:
-                    editor.setVisible(False)
+            self._option_list.clear()
+            for opt in question.options:
+                item = QListWidgetItem()
+                editor = OptionEditor()
+                editor.load_option(opt)
+                editor.changed.connect(self._on_field_changed)
+                item.setSizeHint(editor.sizeHint().expandedTo(editor.minimumSizeHint()))
+                self._option_list.addItem(item)
+                self._option_list.setItemWidget(item, editor)
         finally:
             self._loading = False
 
     def get_question(self) -> Optional[Question]:
-        """
-        Build and return a Question from the current editor state.
-        Returns None if no question is loaded.
-        """
+        """Build and return a Question from the current editor state."""
         if self._current_question is None:
             return None
 
         q = self._current_question
-        # Update fields from editor (mutates in place)
         num_text = self._num_edit.text().strip()
         q.number = int(num_text) if num_text.isdigit() else 0
         q.text = self._text_edit.toPlainText().strip()
 
-        # Rebuild options from visible editors
+        # Rebuild options from list order
         new_options = []
-        for editor in self._option_editors:
-            if editor.isVisible():
-                new_options.append(editor.to_option_item())
+        for i in range(self._option_list.count()):
+            item = self._option_list.item(i)
+            widget = self._option_list.itemWidget(item)
+            if isinstance(widget, OptionEditor):
+                label = LABEL_LETTERS[i] if i < len(LABEL_LETTERS) else str(i + 1)
+                new_options.append(widget.to_option_item(label))
         q.options = new_options
+
+        # Rebuild figures from list order
+        new_figures = []
+        for i in range(self._figure_list.count()):
+            item = self._figure_list.item(i)
+            fig_id = item.data(Qt.ItemDataRole.UserRole)
+            for fig in q.figures:
+                if id(fig) == fig_id:
+                    new_figures.append(fig)
+                    break
+        q.figures = new_figures
 
         return q
 
@@ -218,15 +488,12 @@ class EditorWidget(QWidget):
         self._current_question = None
         self._num_edit.clear()
         self._text_edit.clear()
-        for editor in self._option_editors:
-            editor.setVisible(False)
-
-    # ── Internal ───────────────────────────────────────────────
+        self._option_list.clear()
+        self._figure_list.clear()
 
     def _on_field_changed(self) -> None:
-        """Emit updated question when any field changes."""
         if self._loading:
-            return  # Don't fire during load_question — fields are still being set
+            return
         q = self.get_question()
         if q:
             self.question_updated.emit(q)

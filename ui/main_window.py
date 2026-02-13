@@ -28,6 +28,7 @@ from services.docx_service import DocxService
 from ui.drop_zone import DropZone
 from ui.preview_widget import PreviewWidget
 from ui.editor_widget import EditorWidget
+from ui.paper_preview_widget import PaperPreviewWidget
 from ui.question_list import QuestionListWidget
 from ui.settings_dialog import SettingsDialog
 from ui.styles import MAIN_STYLESHEET
@@ -108,6 +109,15 @@ class MainWindow(QMainWindow):
         self._setup_statusbar()
         self.setStyleSheet(MAIN_STYLESHEET)
 
+        # Apply initial settings to both preview toolbars (keep them in sync)
+        _init_font = self._settings.get("font_name", "Times New Roman")
+        _init_size = self._settings.get("font_size_pt", 11)
+        self._paper_preview.set_font(_init_font)
+        self._paper_preview.set_font_size(_init_size)
+        self._paper_preview.set_title(self._settings.get("paper_title", "Examination Paper"))
+        self._preview.set_font(_init_font)
+        self._preview.set_font_size(_init_size)
+
     # ── Service factory ────────────────────────────────────────
 
     def _create_docx_service(self) -> DocxService:
@@ -115,7 +125,6 @@ class MainWindow(QMainWindow):
             font_name=self._settings.get("font_name", "Times New Roman"),
             font_size_pt=self._settings.get("font_size_pt", 11),
             max_image_width_inches=self._settings.get("max_image_width_inches", 2.8),
-            option_columns=self._settings.get("option_columns", 2),
         )
 
     # ── Toolbar ────────────────────────────────────────────────
@@ -188,7 +197,7 @@ class MainWindow(QMainWindow):
         self._question_list.delete_requested.connect(self._on_question_delete)
         left_layout.addWidget(self._question_list, stretch=1)
 
-        # ── Right panel: Editor + Preview tabs ─────────────────
+        # ── Right panel: Editor + Preview + Paper tabs ─────────
         right_panel = QWidget()
         right_layout = QVBoxLayout(right_panel)
         right_layout.setContentsMargins(0, 0, 0, 0)
@@ -203,7 +212,17 @@ class MainWindow(QMainWindow):
 
         # Preview tab
         self._preview = PreviewWidget()
+        self._preview.question_updated.connect(self._on_preview_question_updated)
         self._tabs.addTab(self._preview, "Preview")
+
+        # Paper tab (full paper preview with toolbar and export)
+        self._paper_preview = PaperPreviewWidget()
+        self._paper_preview.export_docx_requested.connect(self._on_export_docx)
+        self._paper_preview.export_pdf_requested.connect(self._on_export_pdf)
+        self._tabs.addTab(self._paper_preview, "Paper")
+
+        # Sync font settings when switching tabs
+        self._tabs.currentChanged.connect(self._on_tab_changed)
 
         right_layout.addWidget(self._tabs)
 
@@ -312,6 +331,26 @@ class MainWindow(QMainWindow):
         self._question_list.update_question(question)
         self._preview.show_question(question)
 
+    def _on_preview_question_updated(self, question: Question) -> None:
+        """Update store and list when the preview toolbar modifies a question."""
+        self._questions[question.id] = question
+        self._question_list.update_question(question)
+
+    # ── Slot: Tab changed ──────────────────────────────────────
+
+    def _on_tab_changed(self, index: int) -> None:
+        """Sync font settings and refresh content when switching tabs."""
+        if index == 1:
+            # Switching to Preview → pick up Paper tab's font settings
+            self._preview.set_font(self._paper_preview.get_font_name())
+            self._preview.set_font_size(self._paper_preview.get_font_size())
+        elif index == 2:
+            # Switching to Paper → pick up Preview tab's font settings
+            self._paper_preview.set_font(self._preview.get_font_name())
+            self._paper_preview.set_font_size(self._preview.get_font_size())
+            ordered = self._question_list.get_ordered_questions()
+            self._paper_preview.set_questions(ordered)
+
     # ── Slot: Export DOCX ──────────────────────────────────────
 
     def _on_export_docx(self) -> None:
@@ -323,13 +362,16 @@ class MainWindow(QMainWindow):
             )
             return
 
-        # Ask for title
-        title, ok = QInputDialog.getText(
-            self, "Paper Title", "Enter the exam paper title:",
-            text="Examination Paper",
-        )
-        if not ok:
-            return
+        # Use Paper tab toolbar settings if available, otherwise ask
+        if self._tabs.currentIndex() == 2:
+            title = self._paper_preview.get_title()
+        else:
+            title, ok = QInputDialog.getText(
+                self, "Paper Title", "Enter the exam paper title:",
+                text=self._settings.get("paper_title", "Examination Paper"),
+            )
+            if not ok:
+                return
 
         # File save dialog
         default_dir = self._settings.get("default_export_dir", str(Path.home()))
@@ -343,8 +385,16 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            # Recreate DOCX service with latest settings
-            self._docx_svc = self._create_docx_service()
+            # Build DOCX service with Paper tab overrides when applicable
+            if self._tabs.currentIndex() == 2:
+                self._docx_svc = DocxService(
+                    font_name=self._paper_preview.get_font_name(),
+                    font_size_pt=self._paper_preview.get_font_size(),
+                    max_image_width_inches=self._settings.get("max_image_width_inches", 2.8),
+                )
+            else:
+                self._docx_svc = self._create_docx_service()
+
             self._docx_svc.generate(
                 questions=questions,
                 output_path=Path(path),
@@ -362,6 +412,132 @@ class MainWindow(QMainWindow):
                 self,
                 "Export Error",
                 f"Failed to generate DOCX:\n\n{exc}",
+            )
+
+    # ── Slot: Export PDF ───────────────────────────────────────
+
+    def _on_export_pdf(self) -> None:
+        """Generate and save a PDF that matches the Paper tab preview exactly."""
+        questions = self._question_list.get_ordered_questions()
+        if not questions:
+            QMessageBox.information(
+                self, "No Questions", "Add at least one question before exporting."
+            )
+            return
+
+        # Ensure paper preview is up-to-date
+        self._paper_preview.set_questions(questions)
+
+        default_dir = self._settings.get("default_export_dir", str(Path.home()))
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save PDF",
+            str(Path(default_dir) / "exam_paper.pdf"),
+            "PDF Files (*.pdf);;All Files (*)",
+        )
+        if not path:
+            return
+
+        try:
+            import math as _math
+            from PyQt6.QtPrintSupport import QPrinter
+            from PyQt6.QtCore import QMarginsF, QRectF, QUrl
+            from PyQt6.QtGui import (
+                QPageSize, QPageLayout, QPainter, QPixmap,
+                QTextDocument,
+            )
+            from models.question import OptionType
+
+            printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+            printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+            printer.setOutputFileName(path)
+
+            # Set page size and margins
+            page_layout = QPageLayout(
+                QPageSize(QPageSize.PageSizeId.A4),
+                QPageLayout.Orientation.Portrait,
+                QMarginsF(15, 15, 15, 15),  # mm
+            )
+            printer.setPageLayout(page_layout)
+
+            # ── Build a print document that matches the preview exactly ──
+            browser = self._paper_preview.get_browser()
+            source_doc = browser.document()
+            source_width = browser.viewport().width()
+            if source_width <= 0:
+                source_width = 800  # fallback
+
+            # Clone the browser document to preserve layout and cached resources
+            print_doc = source_doc.clone()
+
+            # Pre-load all image resources into the clone so they render in PDF
+            for q in questions:
+                for fig in q.figures:
+                    if fig.image_path and fig.image_path.exists():
+                        url_str = "file:///" + str(fig.image_path).replace("\\", "/")
+                        img = QPixmap(str(fig.image_path))
+                        if not img.isNull():
+                            print_doc.addResource(
+                                QTextDocument.ResourceType.ImageResource,
+                                QUrl(url_str), img,
+                            )
+                for opt in q.options:
+                    if opt.option_type == OptionType.IMAGE and opt.image_path and opt.image_path.exists():
+                        url_str = "file:///" + str(opt.image_path).replace("\\", "/")
+                        img = QPixmap(str(opt.image_path))
+                        if not img.isNull():
+                            print_doc.addResource(
+                                QTextDocument.ResourceType.ImageResource,
+                                QUrl(url_str), img,
+                            )
+
+            # Set the same text width as the browser viewport so the layout
+            # (tables, columns, image sizes) matches the preview exactly
+            print_doc.setTextWidth(source_width)
+
+            # ── Render to PDF using QPainter with uniform scaling ────────
+            page_rect = printer.pageRect(QPrinter.Unit.DevicePixel)
+
+            # Scale factor: map browser width → printer page width
+            scale = page_rect.width() / source_width
+            # Page height in source (browser) coordinates
+            page_h_src = page_rect.height() / scale
+            # Total document height in source coordinates
+            doc_height = print_doc.size().height()
+            num_pages = max(1, _math.ceil(doc_height / page_h_src))
+
+            painter = QPainter()
+            if not painter.begin(printer):
+                raise RuntimeError("Failed to initialise PDF painter")
+
+            for page_idx in range(num_pages):
+                if page_idx > 0:
+                    printer.newPage()
+
+                painter.save()
+                painter.scale(scale, scale)
+                painter.translate(0, -page_idx * page_h_src)
+
+                # Clip to the current page area (in document coordinates)
+                clip = QRectF(0, page_idx * page_h_src, source_width, page_h_src)
+                print_doc.drawContents(painter, clip)
+
+                painter.restore()
+
+            painter.end()
+
+            self._statusbar.showMessage(f"Exported PDF to {path}")
+            QMessageBox.information(
+                self,
+                "Export Complete",
+                f"PDF saved successfully!\n\n{path}",
+            )
+        except Exception as exc:
+            logger.error("PDF export error: %s", exc, exc_info=True)
+            QMessageBox.critical(
+                self,
+                "Export Error",
+                f"Failed to generate PDF:\n\n{exc}",
             )
 
     # ── Slot: New Paper ────────────────────────────────────────
@@ -382,6 +558,7 @@ class MainWindow(QMainWindow):
         self._question_list.clear_all()
         self._editor.clear()
         self._preview.clear()
+        self._paper_preview.set_questions([])
         self._drop_zone.reset()
         self._statusbar.showMessage("Ready — drop an image to get started")
 
@@ -392,10 +569,10 @@ class MainWindow(QMainWindow):
         dialog = SettingsDialog(self)
         if dialog.exec():
             self._settings = dialog.get_settings()
-            # Update services with new settings
+            # Update Gemini service with new API settings
             self._gemini.update_api_key(self._settings.get("gemini_api_key", ""))
             self._gemini.update_model(self._settings.get("gemini_model", "gemini-2.5-flash"))
-            self._docx_svc = self._create_docx_service()
+
             self._statusbar.showMessage("Settings saved")
 
     # ── Helpers ────────────────────────────────────────────────

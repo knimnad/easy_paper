@@ -36,22 +36,42 @@ class BoundingBox:
     ymax: float
     xmax: float
 
-    def to_pixel_coords(self, img_width: int, img_height: int) -> tuple[int, int, int, int]:
+    def to_pixel_coords(
+        self, img_width: int, img_height: int, padding_pct: float = 0.0
+    ) -> tuple[int, int, int, int]:
         """
         Convert normalized [0-1000] coordinates to pixel coordinates.
+
+        Args:
+            img_width: Source image width in pixels.
+            img_height: Source image height in pixels.
+            padding_pct: Extra padding as a fraction (e.g. 0.15 = 15% expansion
+                         on each side). Helps capture content near bbox edges.
 
         Returns:
             (left, upper, right, lower) tuple for PIL crop.
         """
-        left = int(self.xmin / 1000.0 * img_width)
-        upper = int(self.ymin / 1000.0 * img_height)
-        right = int(self.xmax / 1000.0 * img_width)
-        lower = int(self.ymax / 1000.0 * img_height)
-        # Clamp to image bounds
-        left = max(0, min(left, img_width))
-        upper = max(0, min(upper, img_height))
-        right = max(0, min(right, img_width))
-        lower = max(0, min(lower, img_height))
+        left = self.xmin / 1000.0 * img_width
+        upper = self.ymin / 1000.0 * img_height
+        right = self.xmax / 1000.0 * img_width
+        lower = self.ymax / 1000.0 * img_height
+
+        # Apply padding
+        if padding_pct > 0:
+            box_w = right - left
+            box_h = lower - upper
+            pad_x = box_w * padding_pct
+            pad_y = box_h * padding_pct
+            left -= pad_x
+            upper -= pad_y
+            right += pad_x
+            lower += pad_y
+
+        # Clamp to image bounds and convert to int
+        left = max(0, min(int(left), img_width - 1))
+        upper = max(0, min(int(upper), img_height - 1))
+        right = max(1, min(int(right), img_width))
+        lower = max(1, min(int(lower), img_height))
         return (left, upper, right, lower)
 
     @classmethod
@@ -87,11 +107,11 @@ class Figure:
     An embedded figure or diagram within a question.
 
     Attributes:
-        bbox: Bounding box from Gemini for this figure.
+        bbox: Bounding box from Gemini for this figure (None if added manually).
         image_path: Path to the cropped figure image on disk (set after cropping).
         caption: Optional caption or description.
     """
-    bbox: BoundingBox
+    bbox: Optional[BoundingBox] = None
     image_path: Optional[Path] = None
     caption: str = ""
 
@@ -107,6 +127,9 @@ class Question:
         text: The question text, possibly containing inline LaTeX ($...$).
         options: List of 5 OptionItems (A-E).
         figures: List of Figure objects embedded in the question.
+        option_columns: How many columns to lay out options in (1/2/3/5).
+        figure_width: Display width for figure images (pixels).
+        option_image_height: Display height for image-type options (pixels).
         source_image_path: Path to the original uploaded image.
         raw_json: The raw JSON response from Gemini for debugging.
     """
@@ -115,6 +138,9 @@ class Question:
     text: str = ""
     options: list[OptionItem] = field(default_factory=list)
     figures: list[Figure] = field(default_factory=list)
+    option_columns: int = 2
+    figure_width: int = 350
+    option_image_height: int = 60
     source_image_path: Optional[Path] = None
     raw_json: Optional[dict] = None
 

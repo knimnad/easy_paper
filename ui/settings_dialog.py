@@ -1,5 +1,5 @@
 """
-Settings dialog for configuring API key, model, and export preferences.
+Settings dialog for configuring API key and model.
 """
 
 from __future__ import annotations
@@ -7,7 +7,7 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
-    QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPushButton,
+    QLineEdit, QComboBox, QPushButton,
     QGroupBox, QDialogButtonBox, QMessageBox,
 )
 
@@ -69,35 +69,6 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(api_group)
 
-        # ── Export Settings ────────────────────────────────────
-        export_group = QGroupBox("DOCX Export")
-        export_form = QFormLayout(export_group)
-
-        self._font_combo = QComboBox()
-        self._font_combo.addItems([
-            "Times New Roman", "Arial", "Calibri", "Cambria", "Georgia",
-        ])
-        self._font_combo.setEditable(True)
-        export_form.addRow("Font:", self._font_combo)
-
-        self._font_size_spin = QSpinBox()
-        self._font_size_spin.setRange(8, 18)
-        self._font_size_spin.setSuffix(" pt")
-        export_form.addRow("Font Size:", self._font_size_spin)
-
-        self._max_width_spin = QDoubleSpinBox()
-        self._max_width_spin.setRange(1.0, 5.0)
-        self._max_width_spin.setSingleStep(0.1)
-        self._max_width_spin.setSuffix(" in")
-        self._max_width_spin.setDecimals(1)
-        export_form.addRow("Max Image Width:", self._max_width_spin)
-
-        self._cols_spin = QSpinBox()
-        self._cols_spin.setRange(1, 3)
-        export_form.addRow("Option Columns:", self._cols_spin)
-
-        layout.addWidget(export_group)
-
         # ── Dialog buttons ─────────────────────────────────────
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
@@ -115,23 +86,10 @@ class SettingsDialog(QDialog):
         if idx >= 0:
             self._model_combo.setCurrentIndex(idx)
 
-        self._font_combo.setCurrentText(
-            self._settings.get("font_name", "Times New Roman")
-        )
-        self._font_size_spin.setValue(self._settings.get("font_size_pt", 11))
-        self._max_width_spin.setValue(
-            self._settings.get("max_image_width_inches", 2.8)
-        )
-        self._cols_spin.setValue(self._settings.get("option_columns", 2))
-
     def _save(self) -> None:
         """Save settings to disk and close."""
         self._settings["gemini_api_key"] = self._api_key_edit.text().strip()
         self._settings["gemini_model"] = self._model_combo.currentText()
-        self._settings["font_name"] = self._font_combo.currentText()
-        self._settings["font_size_pt"] = self._font_size_spin.value()
-        self._settings["max_image_width_inches"] = self._max_width_spin.value()
-        self._settings["option_columns"] = self._cols_spin.value()
 
         save_settings(self._settings)
         self.accept()

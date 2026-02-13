@@ -3,20 +3,24 @@ DOCX generation service.
 
 Builds a professional exam paper document from a list of Question objects
 using python-docx. Supports text with inline LaTeX markers, image-based
-options, embedded figures, and a compact 2-column option layout.
+options, embedded figures, and smart option layout (single-row, two-row,
+or vertical depending on option length).
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import re
 from pathlib import Path
 
 from docx import Document
-from docx.shared import Inches, Pt, Cm, RGBColor
+from docx.shared import Inches, Pt, Cm, RGBColor, Emu
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.section import WD_ORIENT
 from docx.oxml.ns import qn
+from docx.oxml import OxmlElement
 
 from models.question import Question, OptionItem, OptionType
 
@@ -34,6 +38,127 @@ MAX_IMAGE_WIDTH = Inches(2.5)  # Max width for option/figure images
 FIGURE_MAX_WIDTH = Inches(4.0)  # Wider allowance for question figures
 PAGE_MARGIN = Cm(1.5)
 
+# ────────────────────────────────────────────────────────────────────
+# LaTeX → plain-text/unicode conversion for DOCX
+# ────────────────────────────────────────────────────────────────────
+
+_GREEK_UNICODE = {
+    r"\alpha": "\u03B1", r"\beta": "\u03B2", r"\gamma": "\u03B3",
+    r"\delta": "\u03B4", r"\epsilon": "\u03B5", r"\zeta": "\u03B6",
+    r"\eta": "\u03B7", r"\theta": "\u03B8", r"\mu": "\u03BC",
+    r"\nu": "\u03BD", r"\pi": "\u03C0", r"\rho": "\u03C1",
+    r"\sigma": "\u03C3", r"\tau": "\u03C4", r"\phi": "\u03C6",
+    r"\omega": "\u03C9", r"\Omega": "\u03A9", r"\Delta": "\u0394",
+    r"\Sigma": "\u03A3", r"\Gamma": "\u0393", r"\Lambda": "\u039B",
+    r"\infty": "\u221E",
+}
+
+_SYMBOL_UNICODE = {
+    r"\times": "\u00D7", r"\cdot": "\u00B7", r"\pm": "\u00B1",
+    r"\leq": "\u2264", r"\geq": "\u2265", r"\neq": "\u2260",
+    r"\approx": "\u2248", r"\rightarrow": "\u2192",
+    r"\Rightarrow": "\u21D2", r"\leftarrow": "\u2190",
+    r"\int": "\u222B", r"\sum": "\u2211",
+    r"\sqrt": "\u221A", r"\partial": "\u2202",
+    r"\nabla": "\u2207",
+    r"\left": "", r"\right": "",
+}
+
+# Unicode superscript/subscript digits
+_SUP_DIGITS = str.maketrans("0123456789+-=()nixy", "\u2070\u00B9\u00B2\u00B3\u2074\u2075\u2076\u2077\u2078\u2079\u207A\u207B\u207C\u207D\u207E\u207F\u2071\u02E3\u02B8")
+_SUB_DIGITS = str.maketrans("0123456789+-=()aeioruvx", "\u2080\u2081\u2082\u2083\u2084\u2085\u2086\u2087\u2088\u2089\u208A\u208B\u208C\u208D\u208E\u2090\u2091\u1D62\u2092\u1D63\u1D64\u1D65\u2093")
+
+
+def _find_brace_group(s: str, start: int) -> tuple[str, int]:
+    """Extract content inside {...} starting at `start`."""
+    if start >= len(s) or s[start] != '{':
+        if start < len(s):
+            return s[start], start + 1
+        return "", start
+    depth = 0
+    i = start
+    while i < len(s):
+        if s[i] == '{':
+            depth += 1
+        elif s[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return s[start + 1:i], i + 1
+        i += 1
+    return s[start + 1:], len(s)
+
+
+def latex_to_unicode(latex: str) -> str:
+    """Convert LaTeX math to Unicode plain text (for DOCX runs)."""
+    s = latex.strip()
+
+    # Replace Greek/symbols
+    for cmd in sorted(list(_GREEK_UNICODE.keys()) + list(_SYMBOL_UNICODE.keys()), key=len, reverse=True):
+        repl = _GREEK_UNICODE.get(cmd, _SYMBOL_UNICODE.get(cmd, ""))
+        s = s.replace(cmd, repl)
+
+    # Handle \frac{a}{b} → a/b
+    s = _convert_frac_unicode(s)
+
+    # Handle subscripts: _{...} or _x
+    s = _convert_sub_unicode(s)
+
+    # Handle superscripts: ^{...} or ^x
+    s = _convert_sup_unicode(s)
+
+    # Clean braces
+    s = s.replace("{", "").replace("}", "")
+    s = re.sub(r'\s+', ' ', s).strip()
+    return s
+
+
+def _convert_frac_unicode(s: str) -> str:
+    result = []
+    i = 0
+    while i < len(s):
+        if s[i:].startswith('\\frac') or s[i:].startswith('frac{'):
+            if s[i] == '\\':
+                i += 5
+            else:
+                i += 4
+            num, i = _find_brace_group(s, i)
+            den, i = _find_brace_group(s, i)
+            result.append(f"{num}/{den}")
+        else:
+            result.append(s[i])
+            i += 1
+    return "".join(result)
+
+
+def _convert_sub_unicode(s: str) -> str:
+    result = []
+    i = 0
+    while i < len(s):
+        if s[i] == '_' and i + 1 < len(s):
+            content, end = _find_brace_group(s, i + 1)
+            translated = content.translate(_SUB_DIGITS)
+            result.append(translated)
+            i = end
+        else:
+            result.append(s[i])
+            i += 1
+    return "".join(result)
+
+
+def _convert_sup_unicode(s: str) -> str:
+    result = []
+    i = 0
+    while i < len(s):
+        if s[i] == '^' and i + 1 < len(s):
+            content, end = _find_brace_group(s, i + 1)
+            translated = content.translate(_SUP_DIGITS)
+            result.append(translated)
+            i = end
+        else:
+            result.append(s[i])
+            i += 1
+    return "".join(result)
+
 
 class DocxService:
     """Generates DOCX exam papers from Question objects."""
@@ -43,14 +168,13 @@ class DocxService:
         font_name: str = DEFAULT_FONT,
         font_size_pt: int = 11,
         max_image_width_inches: float = 2.5,
-        option_columns: int = 2,
     ):
         self._font_name = font_name
         self._font_size = Pt(font_size_pt)
         self._option_font_size = Pt(font_size_pt - 0.5)
         self._max_img_width = Inches(max_image_width_inches)
         self._fig_max_width = Inches(min(max_image_width_inches * 1.6, 5.0))
-        self._option_cols = option_columns
+        self._page_content_width_dxa = 0  # set during _setup_document
 
     # ── Public API ─────────────────────────────────────────────────
 
@@ -61,18 +185,6 @@ class DocxService:
         title: str = "Examination Paper",
         subtitle: str = "",
     ) -> Path:
-        """
-        Generate a DOCX file from a list of questions.
-
-        Args:
-            questions: Ordered list of Question objects.
-            output_path: Where to save the .docx file.
-            title: Paper title at the top.
-            subtitle: Optional subtitle (e.g. course name, date).
-
-        Returns:
-            The output_path for convenience.
-        """
         doc = Document()
         self._setup_document(doc)
         self._add_header(doc, title, subtitle)
@@ -88,12 +200,20 @@ class DocxService:
     # ── Document setup ─────────────────────────────────────────────
 
     def _setup_document(self, doc: Document) -> None:
-        """Set page margins and default font."""
         for section in doc.sections:
+            section.page_width = Cm(21.0)
+            section.page_height = Cm(29.7)
+            section.orientation = WD_ORIENT.PORTRAIT
             section.top_margin = PAGE_MARGIN
             section.bottom_margin = PAGE_MARGIN
             section.left_margin = Cm(2.0)
             section.right_margin = Cm(2.0)
+
+            # Calculate content width in DXA (twentieths of a point)
+            self._page_content_width_dxa = int(
+                (section.page_width - section.left_margin - section.right_margin).emu
+                * 20 / 914400
+            )
 
         style = doc.styles["Normal"]
         font = style.font
@@ -101,28 +221,30 @@ class DocxService:
         font.size = self._font_size
         font.color.rgb = RGBColor(0, 0, 0)
 
-        # Set East-Asian font fallback (for equation compatibility)
+        # Set font for all character sets
         rpr = style.element.get_or_add_rPr()
         rFonts = rpr.find(qn("w:rFonts"))
         if rFonts is None:
             rFonts = rpr.makeelement(qn("w:rFonts"), {})
             rpr.append(rFonts)
         rFonts.set(qn("w:eastAsia"), self._font_name)
+        rFonts.set(qn("w:cs"), self._font_name)
+        rFonts.set(qn("w:hAnsi"), self._font_name)
 
-        # Tighten paragraph spacing globally
         pf = style.paragraph_format
         pf.space_before = Pt(2)
         pf.space_after = Pt(2)
         pf.line_spacing = 1.15
 
+        self._add_compat_mode(doc)
+
     def _add_header(self, doc: Document, title: str, subtitle: str) -> None:
-        """Add paper title and optional subtitle."""
-        p_title = doc.add_paragraph()
-        p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        run = p_title.add_run(title)
-        run.bold = True
-        run.font.size = HEADING_FONT_SIZE
-        run.font.name = self._font_name
+        heading = doc.add_heading(title, level=1)
+        heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        for run in heading.runs:
+            run.font.name = self._font_name
+            run.font.size = HEADING_FONT_SIZE
+            run.font.color.rgb = RGBColor(0, 0, 0)
 
         if subtitle:
             p_sub = doc.add_paragraph()
@@ -131,25 +253,24 @@ class DocxService:
             run_sub.font.size = Pt(11)
             run_sub.font.name = self._font_name
 
-        # Divider line
-        doc.add_paragraph("─" * 70).alignment = WD_ALIGN_PARAGRAPH.CENTER
+        doc.add_paragraph("\u2500" * 70).alignment = WD_ALIGN_PARAGRAPH.CENTER
 
     # ── Question rendering ─────────────────────────────────────────
 
     def _add_question(self, doc: Document, question: Question, num: int) -> None:
-        """Render a single question with options and figures."""
-        # Question text
         q_para = doc.add_paragraph()
         q_para.paragraph_format.space_before = Pt(8)
         self._add_text_with_latex(q_para, f"{num}. {question.text}")
 
-        # Figures (before options)
+        # Figures
+        fig_width_inches = question.figure_width / 96.0  # px to approx inches
+        fig_width = Inches(min(fig_width_inches, 5.0))
         for fig in question.figures:
             if fig.image_path and fig.image_path.exists():
                 fig_para = doc.add_paragraph()
                 fig_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 run = fig_para.add_run()
-                run.add_picture(str(fig.image_path), width=self._fig_max_width)
+                run.add_picture(str(fig.image_path), width=fig_width)
                 if fig.caption:
                     cap_para = doc.add_paragraph()
                     cap_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -157,79 +278,85 @@ class DocxService:
                     cap_run.italic = True
                     cap_run.font.size = Pt(9)
 
-        # Options — 2-column table for space efficiency
+        # Options (use per-question column count)
         if question.options:
-            self._add_options_table(doc, question.options)
+            opt_img_width = Inches(question.option_image_height / 96.0 * 1.5)
+            self._add_options_grid(doc, question.options, question.option_columns, opt_img_width)
 
-    def _add_options_table(self, doc: Document, options: list[OptionItem]) -> None:
-        """
-        Render options in a borderless 2-column table.
-        Each row holds 2 options side by side to save space.
-        """
-        cols = self._option_cols
-        rows_needed = (len(options) + cols - 1) // cols
-        table = doc.add_table(rows=rows_needed, cols=cols)
+    def _add_options_grid(
+        self, doc: Document, options: list[OptionItem],
+        cols: int = 2, opt_img_width: Inches = None,
+    ) -> None:
+        n = len(options)
+        cols = min(cols, n)
+        rows = math.ceil(n / cols)
+
+        table = doc.add_table(rows=rows, cols=cols)
         table.alignment = WD_TABLE_ALIGNMENT.LEFT
 
-        # Remove all borders
+        # Set explicit table width
+        tbl = table._tbl
+        tblPr = tbl.tblPr if tbl.tblPr is not None else tbl.makeelement(qn("w:tblPr"), {})
+        tblW = OxmlElement("w:tblW")
+        tblW.set(qn("w:w"), str(self._page_content_width_dxa))
+        tblW.set(qn("w:type"), "dxa")
+        tblPr.append(tblW)
+
+        # Set explicit column widths
+        col_width_dxa = self._page_content_width_dxa // cols
+
         self._remove_table_borders(table)
 
-        for idx, option in enumerate(options):
-            row_idx = idx // cols
-            col_idx = idx % cols
-            cell = table.cell(row_idx, col_idx)
+        for row_i in range(rows):
+            for col_i in range(cols):
+                opt_idx = row_i * cols + col_i
+                cell = table.cell(row_i, col_i)
 
-            # Clear default paragraph
-            if cell.paragraphs:
-                p = cell.paragraphs[0]
+                # Set explicit cell width
+                tcPr = cell._tc.get_or_add_tcPr()
+                tcW = OxmlElement("w:tcW")
+                tcW.set(qn("w:w"), str(col_width_dxa))
+                tcW.set(qn("w:type"), "dxa")
+                tcPr.append(tcW)
+
+                if opt_idx < n:
+                    p = cell.paragraphs[0] if cell.paragraphs else cell.add_paragraph()
+                    p.paragraph_format.space_before = Pt(2)
+                    p.paragraph_format.space_after = Pt(2)
+                    self._add_option_content(p, options[opt_idx], opt_idx + 1, opt_img_width)
+
+    def _add_option_content(self, p, option: OptionItem, num: int, opt_img_width=None) -> None:
+        if option.option_type == OptionType.TEXT:
+            self._add_text_with_latex(
+                p, f"({num})  {option.text}", self._option_font_size
+            )
+        elif option.option_type == OptionType.IMAGE and option.image_path:
+            label_run = p.add_run(f"({num})  ")
+            label_run.font.size = self._option_font_size
+            label_run.font.name = self._font_name
+            if option.image_path.exists():
+                img_run = p.add_run()
+                width = opt_img_width or self._max_img_width
+                img_run.add_picture(str(option.image_path), width=width)
             else:
-                p = cell.add_paragraph()
-
-            p.paragraph_format.space_before = Pt(1)
-            p.paragraph_format.space_after = Pt(1)
-
-            if option.option_type == OptionType.TEXT:
-                self._add_text_with_latex(
-                    p, f"{option.label}. {option.text}", self._option_font_size
-                )
-            elif option.option_type == OptionType.IMAGE and option.image_path:
-                # Label run
-                label_run = p.add_run(f"{option.label}. ")
-                label_run.font.size = self._option_font_size
-                label_run.font.name = self._font_name
-                # Image run
-                if option.image_path.exists():
-                    img_run = p.add_run()
-                    img_run.add_picture(
-                        str(option.image_path), width=self._max_img_width
-                    )
-                else:
-                    err_run = p.add_run("[Image not found]")
-                    err_run.font.color.rgb = RGBColor(200, 0, 0)
-            else:
-                # Fallback: just text
-                self._add_text_with_latex(
-                    p, f"{option.label}. {option.text}", self._option_font_size
-                )
+                err_run = p.add_run("[Image not found]")
+                err_run.font.color.rgb = RGBColor(200, 0, 0)
+        else:
+            self._add_text_with_latex(
+                p, f"({num})  {option.text}", self._option_font_size
+            )
 
     # ── Text helpers ───────────────────────────────────────────────
 
     def _add_text_with_latex(self, paragraph, text: str, font_size=None) -> None:
-        """
-        Add text to a paragraph, highlighting LaTeX segments.
-
-        Inline LaTeX ($...$) is rendered in italic+bold as a visual marker.
-        In a future version this could be converted to OMML via Pandoc.
-        """
         font_size = font_size or self._font_size
 
-        # Split on LaTeX delimiters: $...$
         parts = re.split(r"(\$[^$]+\$)", text)
         for part in parts:
             if part.startswith("$") and part.endswith("$"):
-                # LaTeX math segment
-                latex_content = part[1:-1]  # strip $ delimiters
-                run = paragraph.add_run(f" {latex_content} ")
+                latex_content = part[1:-1]
+                unicode_text = latex_to_unicode(latex_content)
+                run = paragraph.add_run(f" {unicode_text} ")
                 run.font.name = "Cambria Math"
                 run.font.size = font_size
                 run.italic = True
@@ -240,21 +367,28 @@ class DocxService:
 
     @staticmethod
     def _remove_table_borders(table) -> None:
-        """Remove all borders from a table (makes it invisible)."""
         tbl = table._tbl
-        tblPr = tbl.tblPr if tbl.tblPr is not None else tbl.makeelement(
-            qn("w:tblPr"), {}
-        )
-        borders = tblPr.makeelement(qn("w:tblBorders"), {})
+        tblPr = tbl.tblPr if tbl.tblPr is not None else tbl.makeelement(qn("w:tblPr"), {})
+        borders = OxmlElement("w:tblBorders")
         for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
-            element = borders.makeelement(
-                qn(f"w:{edge}"),
-                {
-                    qn("w:val"): "none",
-                    qn("w:sz"): "0",
-                    qn("w:space"): "0",
-                    qn("w:color"): "auto",
-                },
-            )
+            element = OxmlElement(f"w:{edge}")
+            element.set(qn("w:val"), "none")
+            element.set(qn("w:sz"), "0")
+            element.set(qn("w:space"), "0")
+            element.set(qn("w:color"), "auto")
             borders.append(element)
         tblPr.append(borders)
+
+    @staticmethod
+    def _add_compat_mode(doc: Document) -> None:
+        """Add Word compatibility settings for better rendering."""
+        settings = doc.settings.element
+        compat = settings.find(qn("w:compat"))
+        if compat is None:
+            compat = OxmlElement("w:compat")
+            settings.append(compat)
+        cs = OxmlElement("w:compatSetting")
+        cs.set(qn("w:name"), "compatibilityMode")
+        cs.set(qn("w:uri"), "http://schemas.microsoft.com/office/word")
+        cs.set(qn("w:val"), "15")
+        compat.append(cs)

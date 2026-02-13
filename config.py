@@ -29,6 +29,7 @@ DEFAULT_SETTINGS = {
     "font_name": "Times New Roman",
     "font_size_pt": 11,
     "option_columns": 2,
+    "paper_title": "Examination Paper",
 }
 
 
