@@ -135,8 +135,9 @@ def latex_to_html(latex: str) -> str:
 
 def _convert_fractions(s: str) -> str:
     """
-    Convert \\frac{num}{den} to INLINE fraction rendering.
-    Uses <sup>num</sup>⁄<sub>den</sub> which stays inline in text.
+    Convert \\frac{num}{den} to a stacked fraction using an inline table.
+    Renders as numerator over a horizontal bar over denominator,
+    matching the look of a real printed fraction.
     """
     result = []
     i = 0
@@ -151,9 +152,13 @@ def _convert_fractions(s: str) -> str:
             num_html = latex_to_html(num)
             den_html = latex_to_html(den)
             result.append(
-                f'<sup style="font-size:0.85em;">{num_html}</sup>'
-                f'\u2044'
-                f'<sub style="font-size:0.85em;">{den_html}</sub>'
+                f'<table cellpadding="0" cellspacing="0" '
+                f'style="display:inline; margin:0 2px; font-style:italic;">'
+                f'<tr><td align="center" style="padding:0 3px;">'
+                f'{num_html}</td></tr>'
+                f'<tr><td align="center" style="border-top:1px solid black; '
+                f'padding:0 3px;">{den_html}</td></tr>'
+                f'</table>'
             )
         else:
             result.append(s[i])
@@ -203,6 +208,10 @@ def format_latex_in_text(text: str) -> str:
     """
     Find all $...$ segments in text and convert them to inline HTML.
     Non-LaTeX text is returned as-is (already HTML-escaped).
+    Math uses the same font as surrounding text (font-family: inherit).
+
+    NOTE: Fraction tables must NOT be wrapped in <span> — a block-level
+    <table> inside an inline <span> corrupts QTextBrowser rendering.
     """
     parts = re.split(r'(\$[^$]+\$)', text)
     result = []
@@ -210,10 +219,13 @@ def format_latex_in_text(text: str) -> str:
         if part.startswith('$') and part.endswith('$'):
             latex_content = part[1:-1]
             html_math = latex_to_html(latex_content)
-            result.append(
-                f'<span style="font-family: \'Cambria Math\', \'Times New Roman\', serif; '
-                f'font-style: italic;">{html_math}</span>'
-            )
+            if '<table' in html_math:
+                # Fraction tables are already block-level — don't wrap in <span>
+                result.append(html_math)
+            else:
+                result.append(
+                    f'<span style="font-style: italic;">{html_math}</span>'
+                )
         else:
             result.append(part)
     return "".join(result)
