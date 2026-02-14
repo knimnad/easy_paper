@@ -73,7 +73,7 @@ class LLMWorker(QThread):
 
             self.signals.finished.emit(question)
         except Exception as exc:
-            logger.error("LLM worker error: %s", exc, exc_info=True)
+            logger.error("LLM error: %s", exc)
             self.signals.error.emit(str(exc))
 
 

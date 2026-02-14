@@ -23,17 +23,17 @@ def setup_logging() -> None:
     log_file = log_dir / "easy_paper.log"
 
     logging.basicConfig(
-        level=logging.DEBUG,
+        level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         handlers=[
             logging.FileHandler(log_file, encoding="utf-8"),
             logging.StreamHandler(sys.stdout),
         ],
     )
-    # Quiet down noisy libraries
-    logging.getLogger("PIL").setLevel(logging.WARNING)
-    logging.getLogger("urllib3").setLevel(logging.WARNING)
-    logging.getLogger("google").setLevel(logging.WARNING)
+    # Silence all library loggers — only show our app logs
+    for name in ("PIL", "urllib3", "google", "matplotlib", "httpx",
+                 "httpcore", "tenacity", "groq", "anyio"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
 
 
 def main() -> None:

@@ -79,7 +79,7 @@ class GroqService(LLMService):
                     }
                 ],
                 temperature=0.1,
-                max_tokens=25000,
+                max_tokens=8192,
             )
         except Exception as exc:
             self._handle_api_error(exc)
@@ -110,28 +110,17 @@ class GroqService(LLMService):
     def _configure(self) -> None:
         """Create a fresh Groq client."""
         if not self._api_key:
-            logger.warning("Groq API key is empty — calls will fail.")
             self._client = None
             return
 
         try:
             from groq import Groq
         except ImportError:
-            logger.error(
-                "groq package is not installed. "
-                "Run: pip install groq"
-            )
             self._client = None
             return
 
         self._client = None
         self._client = Groq(api_key=self._api_key)
-        masked = (
-            self._api_key[:4] + "****" + self._api_key[-4:]
-            if len(self._api_key) > 8
-            else "****"
-        )
-        logger.info("Groq client configured with key %s", masked)
 
     # ── Image encoding ────────────────────────────────────────────
 
@@ -153,11 +142,6 @@ class GroqService(LLMService):
             w, h = img.size
             img = img.resize((int(w * 0.75), int(h * 0.75)), Image.LANCZOS)
             quality = max(50, quality - 10)
-            logger.info(
-                "Image too large for Groq (attempt %d), "
-                "resized to %dx%d quality=%d",
-                attempt + 1, img.size[0], img.size[1], quality,
-            )
 
         # Final fallback — return whatever we have
         buf = io.BytesIO()

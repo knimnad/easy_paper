@@ -158,119 +158,40 @@ class LLMService(ABC):
         self._ensure_configured()
 
         img = Image.open(image_path).convert("RGB")
-        img_w, img_h = img.size
 
-        # ── Logging: start ────────────────────────────────────────
-        logger.info("=" * 60)
-        logger.info("EXTRACTION START  [%s]", self.provider_name)
-        logger.info("  Input image : %s (%dx%d)", image_path.name, img_w, img_h)
-        logger.info("  Model       : %s", self._model_name)
-        logger.info("  Step 1/4    : Sending image to %s …", self.provider_name)
-
-        attempts = 0
         total_input_tokens = 0
         total_output_tokens = 0
-        truncated = False
-        retried = False
 
         # ── Call LLM ──────────────────────────────────────────────
-        attempts += 1
         raw_text, in_tok, out_tok = self._call_llm(img)
         total_input_tokens += in_tok
         total_output_tokens += out_tok
-        logger.info(
-            "  Attempt %d   : input_tokens=%d  output_tokens=%d  len=%d",
-            attempts, in_tok, out_tok, len(raw_text),
-        )
 
         # If truncated, retry once with concise prompt
         stripped = raw_text.rstrip().rstrip("`")
         if stripped and stripped[-1] not in ("}", "]"):
-            truncated = True
-            retried = True
-            logger.warning(
-                "  Response appears truncated — retrying with concise prompt"
-            )
-            attempts += 1
             retry_text, in_tok2, out_tok2 = self._call_llm(img, concise=True)
             total_input_tokens += in_tok2
             total_output_tokens += out_tok2
-            logger.info(
-                "  Attempt %d   : input_tokens=%d  output_tokens=%d  len=%d",
-                attempts, in_tok2, out_tok2, len(retry_text),
-            )
             if retry_text:
                 retry_stripped = retry_text.rstrip().rstrip("`")
                 if retry_stripped and retry_stripped[-1] in ("}", "]"):
                     raw_text = retry_text
-                    truncated = False
                 elif len(retry_text) > len(raw_text):
                     raw_text = retry_text
 
-        logger.info("  Step 2/4    : Parsing JSON response …")
-        logger.debug("  LLM raw output:\n%s", raw_text)
-
         # Parse JSON
-        json_repaired = False
-        try:
-            data = self._parse_json(raw_text)
-        except ValueError:
-            json_repaired = True
-            raise
-        logger.info("  Step 2/4    : JSON parsed OK (repaired=%s)", json_repaired)
+        data = self._parse_json(raw_text)
 
         # Build Question
-        logger.info("  Step 3/4    : Building Question object …")
         question = self._build_question(data, image_path)
 
-        # ── Logging: summary ─────────────────────────────────────
-        n_opts = len(question.options)
-        n_figs = len(question.figures)
-        img_opts = sum(
-            1 for o in question.options if o.option_type.value == "image"
-        )
-        txt_opts = n_opts - img_opts
-        has_fracs = "$" in question.text and "frac" in question.text
-
-        logger.info("  Step 4/4    : Extraction complete")
-        logger.info("-" * 60)
-        logger.info("  SUMMARY")
+        # ── Log: tokens only ─────────────────────────────────────
         logger.info(
-            "    Provider       : %s", self.provider_name,
-        )
-        logger.info(
-            "    Attempts       : %d (retried=%s, truncated=%s)",
-            attempts, retried, truncated,
-        )
-        logger.info(
-            "    Tokens         : input=%d  output=%d  total=%d",
+            "[%s] %s | input_tokens=%d  output_tokens=%d",
+            self.provider_name, image_path.name,
             total_input_tokens, total_output_tokens,
-            total_input_tokens + total_output_tokens,
         )
-        logger.info(
-            "    Question       : Q%d — %d chars",
-            question.number, len(question.text),
-        )
-        logger.info(
-            "    Options        : %d total (%d text, %d image)",
-            n_opts, txt_opts, img_opts,
-        )
-        logger.info("    Figures        : %d", n_figs)
-        logger.info(
-            "    Has fractions  : %s (hybrid image rendering)", has_fracs,
-        )
-        logger.info(
-            "    Rendering mode : %s",
-            "hybrid (typed + fraction images)" if has_fracs
-            else "typed text only",
-        )
-        logger.info(
-            "    Process flow   : Image → LLM → JSON parse → "
-            "Build question → Crop %d figure(s) + %d option image(s)"
-            " → Preview",
-            n_figs, img_opts,
-        )
-        logger.info("=" * 60)
 
         return question
 
@@ -325,9 +246,7 @@ class LLMService(ABC):
                 logger.warning("Repaired truncated JSON response")
                 return repaired
 
-        logger.error(
-            "Failed to parse LLM JSON from response:\n%s", text[:500]
-        )
+        logger.error("Failed to parse LLM JSON response")
         raise ValueError(
             f"Could not parse LLM response as JSON:\n{text[:500]}"
         )
@@ -376,10 +295,6 @@ class LLMService(ABC):
                 if isinstance(result, dict) and (
                     "question_text" in result or "options" in result
                 ):
-                    logger.info(
-                        "Repaired truncated JSON at position %d/%d",
-                        pos, len(s),
-                    )
                     return result
             except json.JSONDecodeError:
                 continue
@@ -446,7 +361,7 @@ class LLMService(ABC):
         q.source_image_path = image_path
         q.raw_json = data
 
-        logger.info("Parsed JSON keys: %s", list(data.keys()))
+        
 
         raw_text = cls._get_field(
             data,
@@ -552,21 +467,9 @@ class LLMService(ABC):
                 section_bbox = BoundingBox.from_list(section_bbox_raw)
                 grid = grid_raw if isinstance(grid_raw, list) else None
 
-                logger.info(
-                    "Options section bbox: [%.0f,%.0f,%.0f,%.0f], grid: %s",
-                    section_bbox.ymin,
-                    section_bbox.xmin,
-                    section_bbox.ymax,
-                    section_bbox.xmax,
-                    grid,
-                )
-
                 q.raw_json["_options_section_bbox"] = section_bbox
                 q.raw_json["_options_grid"] = grid
-            else:
-                logger.warning(
-                    "options_section missing valid bbox: %s", options_section
-                )
+            
 
         # Figures
         figures_raw = cls._get_list_field(
@@ -585,17 +488,9 @@ class LLMService(ABC):
                     "caption", fig_data.get("description", "")
                 )
                 q.figures.append(Figure(bbox=bbox, caption=caption))
-                logger.info(
-                    "Figure bbox: [%.0f,%.0f,%.0f,%.0f] caption=%s",
-                    bbox.ymin, bbox.xmin, bbox.ymax, bbox.xmax, caption,
-                )
 
         # Validation
         if not q.text and not q.options:
-            logger.warning(
-                "Extraction produced empty question! Raw JSON:\n%s",
-                json.dumps(data, indent=2, ensure_ascii=False)[:2000],
-            )
             raise ValueError(
                 "LLM returned JSON but the question text and options "
                 "are empty.\n\n"

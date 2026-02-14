@@ -65,7 +65,7 @@ class ImageService:
                 opt.image_path = self.crop_region(
                     src_img, opt.bbox, img_w, img_h, filename
                 )
-                logger.info("Cropped option %s → %s", opt.label, opt.image_path)
+                
 
         elif image_opts and hasattr(question, 'raw_json') and question.raw_json:
             # Mode 2: Grid-based splitting from options_section
@@ -85,7 +85,7 @@ class ImageService:
                 fig.image_path = self.crop_region(
                     src_img, fig.bbox, img_w, img_h, filename
                 )
-                logger.info("Cropped figure %d → %s", idx, fig.image_path)
+                
 
         return question
 
@@ -152,10 +152,6 @@ class ImageService:
                 out_path = self._output_dir / filename
                 cropped.save(out_path, "PNG")
                 opt.image_path = out_path
-                logger.info(
-                    "Grid-cropped option %s (row %d, col %d) → %s",
-                    opt.label, row_i, col_i, out_path,
-                )
 
     def crop_region(
         self,
@@ -253,7 +249,7 @@ class ImageService:
             return img  # Never crash — return original on error
 
     @staticmethod
-    def _clean_to_bw(img: Image.Image, threshold: int = 180) -> Image.Image:
+    def _clean_to_bw(img: Image.Image, threshold: int = 200) -> Image.Image:
         """Convert an image to clean black & white.
 
         Removes background noise, watermarks, and coloured artefacts while

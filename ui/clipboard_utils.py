@@ -80,11 +80,21 @@ def save_clipboard_image(prefix: str = "paste") -> Optional[Path]:
 
 
 def _save_qimage(image: QImage, prefix: str) -> Path:
-    """Save a QImage to a temp PNG file and return the path."""
+    """Save a QImage to a temp PNG file, cleaned to black & white."""
     TEMP_DIR.mkdir(parents=True, exist_ok=True)
     filename = f"{prefix}_{uuid.uuid4().hex[:8]}.png"
     out_path = TEMP_DIR / filename
     image.save(str(out_path), "PNG")
+
+    # Clean to B&W (remove background noise / colours)
+    try:
+        from PIL import Image as PILImage
+        img = PILImage.open(out_path).convert("L")
+        bw = img.point(lambda x: 0 if x < 200 else 255, "1")
+        bw.convert("RGB").save(out_path, "PNG")
+    except Exception:
+        pass  # keep original if cleaning fails
+
     return out_path
 
 

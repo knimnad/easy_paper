@@ -225,13 +225,6 @@ class PaperPreviewWidget(QWidget):
             if fig.image_path and fig.image_path.exists():
                 file_url = "file:///" + str(fig.image_path).replace("\\", "/")
                 fig_piece = f'<img src="{file_url}" width="{fig_w}" />'
-                if fig.caption:
-                    cap = html_mod.escape(fig.caption)
-                    fig_piece += (
-                        f'<br/><span style="font-style: italic; '
-                        f'font-size: {max(size - 2, 8)}pt; color: #555;">'
-                        f'{cap}</span>'
-                    )
                 fig_html_list.append(fig_piece)
 
         has_figs = len(fig_html_list) > 0

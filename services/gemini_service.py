@@ -84,17 +84,10 @@ class GeminiService(LLMService):
     def _configure(self) -> None:
         """Configure the Gemini client with the API key."""
         if not self._api_key:
-            logger.warning("Gemini API key is empty — calls will fail.")
             self._client = None
             return
         self._client = None
         self._client = genai.Client(api_key=self._api_key)
-        masked = (
-            self._api_key[:4] + "****" + self._api_key[-4:]
-            if len(self._api_key) > 8
-            else "****"
-        )
-        logger.info("Gemini client configured with key %s", masked)
 
     # ── Error handling ────────────────────────────────────────────
 
