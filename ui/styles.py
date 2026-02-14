@@ -106,6 +106,12 @@ QFrame#dropZone:hover {
     background-color: #eff6ff;
 }
 
+QFrame#dropZone:focus {
+    border-color: #2563eb;
+    border-style: solid;
+    background-color: #eff6ff;
+}
+
 QFrame#dropZoneActive {
     background-color: #dbeafe;
     border: 2px dashed #2563eb;

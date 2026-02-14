@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from models.question import Question, OptionType
-from ui.preview_widget import format_latex_in_text, format_question_text
+from ui.preview_widget import format_latex_in_text, format_question_text, set_math_font
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +176,8 @@ class PaperPreviewWidget(QWidget):
         font = self.get_font_name()
         size = self.get_font_size()
         title = self.get_title()
+        # Keep fraction images in sync with current font
+        set_math_font(font, size)
 
         html_parts = []
         html_parts.append(

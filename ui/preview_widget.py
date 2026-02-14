@@ -3,8 +3,11 @@ Live preview widget showing the extracted question and options.
 
 Displays question text, options (text or image), and figures in a
 read-only rich-text panel that mimics the final exam paper layout.
-Converts inline LaTeX ($...$) to proper HTML (subscripts, superscripts,
-fractions, Greek letters, etc.).
+
+Inline LaTeX ($...$) uses hybrid rendering:
+  • Fractions → inline images (matplotlib, sized to match font)
+  • Everything else → real text (Unicode symbols, HTML <sub>/<sup>)
+Fraction images are <img> tags (inline) so they stay on the same line.
 
 Option layout is controlled by the option_columns setting:
   1 col → vertical (each option on its own line)
@@ -15,10 +18,17 @@ Option layout is controlled by the option_columns setting:
 
 from __future__ import annotations
 
+import hashlib
 import html
+import logging
 import math
 import re
 from pathlib import Path
+from typing import Optional
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
@@ -27,15 +37,19 @@ from PyQt6.QtWidgets import (
     QComboBox, QSpinBox, QFrame,
 )
 
+from config import TEMP_DIR
 from models.question import Question, OptionType
+
+logger = logging.getLogger(__name__)
 
 
 # ────────────────────────────────────────────────────────────────────
 # LaTeX → HTML conversion helpers
 # ────────────────────────────────────────────────────────────────────
 
-# Greek letters mapping
+# Greek letters mapping (including variant forms commonly used in physics)
 _GREEK = {
+    # Lowercase
     r"\alpha": "\u03B1", r"\beta": "\u03B2", r"\gamma": "\u03B3",
     r"\delta": "\u03B4", r"\epsilon": "\u03B5", r"\zeta": "\u03B6",
     r"\eta": "\u03B7", r"\theta": "\u03B8", r"\iota": "\u03B9",
@@ -44,38 +58,171 @@ _GREEK = {
     r"\rho": "\u03C1", r"\sigma": "\u03C3", r"\tau": "\u03C4",
     r"\upsilon": "\u03C5", r"\phi": "\u03C6", r"\chi": "\u03C7",
     r"\psi": "\u03C8", r"\omega": "\u03C9",
+    # Variant forms (very common in physics / engineering)
+    r"\varepsilon": "\u03B5", r"\varphi": "\u03C6",
+    r"\vartheta": "\u03D1", r"\varrho": "\u03F1",
+    r"\varsigma": "\u03C2", r"\varpi": "\u03D6",
+    # Uppercase
     r"\Alpha": "\u0391", r"\Beta": "\u0392", r"\Gamma": "\u0393",
     r"\Delta": "\u0394", r"\Theta": "\u0398", r"\Lambda": "\u039B",
-    r"\Pi": "\u03A0", r"\Sigma": "\u03A3", r"\Phi": "\u03A6",
-    r"\Psi": "\u03A8", r"\Omega": "\u03A9",
+    r"\Xi": "\u039E", r"\Pi": "\u03A0", r"\Sigma": "\u03A3",
+    r"\Phi": "\u03A6", r"\Psi": "\u03A8", r"\Omega": "\u03A9",
+    # Special
     r"\infty": "\u221E", r"\partial": "\u2202",
 }
 
 # Symbol replacements
 _SYMBOLS = {
+    # Arithmetic / relational
     r"\times": "\u00D7", r"\cdot": "\u00B7", r"\pm": "\u00B1",
-    r"\mp": "\u2213", r"\leq": "\u2264", r"\geq": "\u2265",
-    r"\neq": "\u2260", r"\approx": "\u2248", r"\equiv": "\u2261",
+    r"\mp": "\u2213", r"\div": "\u00F7",
+    r"\leq": "\u2264", r"\geq": "\u2265", r"\le": "\u2264", r"\ge": "\u2265",
+    r"\neq": "\u2260", r"\ne": "\u2260",
+    r"\approx": "\u2248", r"\equiv": "\u2261",
+    r"\sim": "\u223C", r"\simeq": "\u2243", r"\cong": "\u2245",
+    r"\propto": "\u221D",
+    r"\ll": "\u226A", r"\gg": "\u226B",
+    # Arrows (all directions)
     r"\rightarrow": "\u2192", r"\leftarrow": "\u2190",
+    r"\uparrow": "\u2191", r"\downarrow": "\u2193",
+    r"\leftrightarrow": "\u2194", r"\updownarrow": "\u2195",
     r"\Rightarrow": "\u21D2", r"\Leftarrow": "\u21D0",
+    r"\Uparrow": "\u21D1", r"\Downarrow": "\u21D3",
+    r"\Leftrightarrow": "\u21D4",
+    r"\to": "\u2192", r"\gets": "\u2190",
+    r"\mapsto": "\u21A6", r"\implies": "\u27F9", r"\iff": "\u27FA",
+    r"\longrightarrow": "\u27F6", r"\longleftarrow": "\u27F5",
+    # Calculus / operators
     r"\sqrt": "\u221A",
     r"\int": "\u222B", r"\sum": "\u2211", r"\prod": "\u220F",
+    r"\oint": "\u222E",
+    # Set theory / logic
     r"\in": "\u2208", r"\notin": "\u2209",
     r"\subset": "\u2282", r"\supset": "\u2283",
+    r"\subseteq": "\u2286", r"\supseteq": "\u2287",
     r"\cup": "\u222A", r"\cap": "\u2229",
     r"\forall": "\u2200", r"\exists": "\u2203",
+    r"\neg": "\u00AC", r"\wedge": "\u2227", r"\vee": "\u2228",
+    r"\oplus": "\u2295", r"\otimes": "\u2297",
+    # Geometry / misc
     r"\nabla": "\u2207", r"\hbar": "\u0127",
     r"\ell": "\u2113",
+    r"\angle": "\u2220", r"\perp": "\u22A5", r"\parallel": "\u2225",
+    r"\triangle": "\u25B3",
+    r"\therefore": "\u2234", r"\because": "\u2235",
     r"\degree": "\u00B0", r"\circ": "\u00B0",
+    r"\dagger": "\u2020", r"\ddagger": "\u2021",
+    r"\bullet": "\u2022", r"\star": "\u2605",
+    # Math function names (upright text, not italic)
+    r"\sin": "sin", r"\cos": "cos", r"\tan": "tan",
+    r"\cot": "cot", r"\sec": "sec", r"\csc": "csc",
+    r"\arcsin": "arcsin", r"\arccos": "arccos", r"\arctan": "arctan",
+    r"\sinh": "sinh", r"\cosh": "cosh", r"\tanh": "tanh",
+    r"\log": "log", r"\ln": "ln", r"\exp": "exp",
+    r"\lim": "lim", r"\min": "min", r"\max": "max",
+    r"\det": "det", r"\dim": "dim", r"\mod": "mod",
+    # Accents / decorations (stripped)
     r"\dot": "", r"\ddot": "", r"\hat": "", r"\vec": "",
-    r"\bar": "", r"\tilde": "",
+    r"\bar": "", r"\tilde": "", r"\overline": "", r"\underline": "",
+    # Spacing
     r"\quad": "\u2003", r"\qquad": "\u2003\u2003",
     r"\,": "\u2009", r"\;": "\u2005", r"\!": "",
+    # Delimiters (stripped — rendered by surrounding text)
     r"\left": "", r"\right": "",
     r"\Big": "", r"\big": "", r"\bigg": "", r"\Bigg": "",
+    # Font commands (stripped — we use the document font)
     r"\text": "", r"\mathrm": "", r"\mathbf": "", r"\mathit": "",
+    r"\mathcal": "", r"\mathbb": "", r"\mathfrak": "",
+    r"\textrm": "", r"\textbf": "", r"\textit": "",
 }
 
+
+
+# ────────────────────────────────────────────────────────────────────
+# Fraction image renderer  (matplotlib — sized to match text font)
+# ────────────────────────────────────────────────────────────────────
+
+_FRAC_CACHE: dict[str, Path] = {}
+_FRAC_SIZE = 14   # pt — kept in sync with preview font size
+_FRAC_DPI = 300   # high DPI for crisp, bold rendering
+_FRAC_SLOTS: list[str] = []  # placeholder protection for sub/sup processing
+
+
+def set_math_font(font_name: str, font_size: int) -> None:
+    """Update the size used for rendering fraction images.
+
+    Call this whenever the preview font changes so fraction images
+    are re-rendered at the matching size.
+    """
+    global _FRAC_SIZE
+    if font_size != _FRAC_SIZE:
+        _FRAC_SIZE = font_size
+        _FRAC_CACHE.clear()
+
+
+def _render_fraction_image(latex_expr: str) -> Optional[str]:
+    r"""Render a LaTeX fraction as a small inline PNG image.
+
+    Uses matplotlib mathtext to produce a properly stacked fraction.
+    The image height is matched to the surrounding text font size so
+    it blends naturally.  Returns an ``<img>`` tag or None on failure.
+    """
+    cache_key = f"{_FRAC_SIZE}|{latex_expr}"
+    key_hash = hashlib.md5(cache_key.encode()).hexdigest()[:12]
+
+    # Height in pixels — 3× the font size gives a readable stacked
+    # fraction while staying compatible with surrounding text lines.
+    img_h = int(_FRAC_SIZE * 3.0)
+
+    cached = _FRAC_CACHE.get(key_hash)
+    if cached and cached.exists():
+        url = "file:///" + str(cached).replace("\\", "/")
+        return (
+            f'<img src="{url}" height="{img_h}" '
+            f'style="vertical-align: middle;" />'
+        )
+
+    try:
+        TEMP_DIR.mkdir(parents=True, exist_ok=True)
+
+        # Use dejavusans — its strokes are naturally thicker than
+        # Computer Modern, making fractions clearly readable even
+        # at small display sizes.
+        fig = plt.figure(figsize=(0.01, 0.01))
+        fig.patch.set_alpha(0.0)
+        fig.text(
+            0, 0,
+            f"${latex_expr}$",
+            fontsize=_FRAC_SIZE + 10,   # render large, scale down for detail
+            color="black",
+            usetex=False,
+            math_fontfamily="dejavusans",  # thick readable strokes
+            fontweight="bold",
+        )
+        out = TEMP_DIR / f"frac_{key_hash}.png"
+        fig.savefig(
+            str(out),
+            dpi=_FRAC_DPI,
+            transparent=True,
+            bbox_inches="tight",
+            pad_inches=0.02,
+        )
+        plt.close(fig)
+
+        _FRAC_CACHE[key_hash] = out
+        url = "file:///" + str(out).replace("\\", "/")
+        return (
+            f'<img src="{url}" height="{img_h}" '
+            f'style="vertical-align: middle;" />'
+        )
+    except Exception:
+        logger.debug("matplotlib fraction render failed", exc_info=True)
+        return None
+
+
+# ────────────────────────────────────────────────────────────────────
+# LaTeX string helpers
+# ────────────────────────────────────────────────────────────────────
 
 def _find_brace_group(s: str, start: int) -> tuple[str, int]:
     """
@@ -102,12 +249,22 @@ def _find_brace_group(s: str, start: int) -> tuple[str, int]:
 
 def latex_to_html(latex: str) -> str:
     """
-    Convert a LaTeX math string to INLINE HTML with proper subscripts,
-    superscripts, fractions, Greek letters, and common symbols.
+    Convert a LaTeX math string to HTML.
 
-    IMPORTANT: All output is inline-safe (no <table> tags) so it can
-    be embedded inside <p> or <span> without breaking text flow.
+    Hybrid rendering for best results:
+      • Fractions → inline <img> (matplotlib, sized to match font)
+      • Everything else → real text (Unicode + HTML <sub>/<sup>)
+
+    Fraction images are protected from sub/sup processing via placeholders.
+    Unknown \\commands are stripped (backslash removed) so raw LaTeX
+    never leaks into the preview.
     """
+    global _FRAC_SLOTS
+    # Save outer slots so recursive calls (for numerator/denominator)
+    # don't clobber the parent's list.
+    outer_slots = _FRAC_SLOTS
+    _FRAC_SLOTS = []
+
     s = latex.strip()
 
     # Replace Greek letters and symbols first (longest match first)
@@ -115,7 +272,7 @@ def latex_to_html(latex: str) -> str:
         repl = _GREEK.get(cmd, _SYMBOLS.get(cmd, ""))
         s = s.replace(cmd, repl)
 
-    # Handle \frac{num}{den} → inline fraction (sup/sub style)
+    # Handle \frac{num}{den} → stacked HTML table (placeholder-protected)
     result = _convert_fractions(s)
 
     # Handle \sqrt{...}
@@ -127,17 +284,39 @@ def latex_to_html(latex: str) -> str:
     # Clean up remaining braces
     result = result.replace("{", "").replace("}", "")
 
+    # Strip any remaining unknown \commands (show text without backslash)
+    result = re.sub(r'\\([a-zA-Z]+)', r'\1', result)
+
     # Clean up extra whitespace
     result = re.sub(r'\s+', ' ', result).strip()
+
+    # Restore fraction HTML (protected from sub/sup mangling)
+    my_slots = _FRAC_SLOTS
+    for idx, frac_html in enumerate(my_slots):
+        result = result.replace(f'\x01FRAC{idx}\x01', frac_html)
+
+    # Restore parent's slots
+    _FRAC_SLOTS = outer_slots
 
     return result
 
 
+def _is_compound(expr: str) -> bool:
+    """Check if a math expression has operators (needs parentheses)."""
+    text = re.sub(r'<[^>]+>', '', expr)
+    return any(c in text for c in '+-\u00B1\u2213=')
+
+
 def _convert_fractions(s: str) -> str:
-    """
-    Convert \\frac{num}{den} to a stacked fraction using an inline table.
-    Renders as numerator over a horizontal bar over denominator,
-    matching the look of a real printed fraction.
+    r"""Convert \\frac{num}{den} to an inline fraction image.
+
+    Renders the fraction via matplotlib as a small PNG image sized to
+    match the current text font.  The ``<img>`` tag is inline so it
+    stays on the same line as surrounding text (unlike ``<table>``).
+
+    The HTML is stored in ``_FRAC_SLOTS`` and replaced by a short
+    placeholder to protect it from later sub/sup processing.
+    Falls back to slash notation if image rendering fails.
     """
     result = []
     i = 0
@@ -149,17 +328,21 @@ def _convert_fractions(s: str) -> str:
                 i += 4
             num, i = _find_brace_group(s, i)
             den, i = _find_brace_group(s, i)
-            num_html = latex_to_html(num)
-            den_html = latex_to_html(den)
-            result.append(
-                f'<table cellpadding="0" cellspacing="0" '
-                f'style="display:inline; margin:0 2px; font-style:italic;">'
-                f'<tr><td align="center" style="padding:0 3px;">'
-                f'{num_html}</td></tr>'
-                f'<tr><td align="center" style="border-top:1px solid black; '
-                f'padding:0 3px;">{den_html}</td></tr>'
-                f'</table>'
-            )
+
+            # Build the full raw LaTeX and render as an inline image
+            frac_latex = f'\\frac{{{num}}}{{{den}}}'
+            img = _render_fraction_image(frac_latex)
+            if img:
+                idx = len(_FRAC_SLOTS)
+                _FRAC_SLOTS.append(img)
+                result.append(f'\x01FRAC{idx}\x01')
+            else:
+                # Fallback: readable slash notation
+                num_html = latex_to_html(num)
+                den_html = latex_to_html(den)
+                num_d = f'({num_html})' if _is_compound(num_html) else num_html
+                den_d = f'({den_html})' if _is_compound(den_html) else den_html
+                result.append(f'{num_d} / {den_d}')
         else:
             result.append(s[i])
             i += 1
@@ -206,12 +389,16 @@ def _convert_sub_sup(s: str) -> str:
 
 def format_latex_in_text(text: str) -> str:
     """
-    Find all $...$ segments in text and convert them to inline HTML.
-    Non-LaTeX text is returned as-is (already HTML-escaped).
-    Math uses the same font as surrounding text (font-family: inherit).
+    Find all $...$ segments and convert them to inline HTML.
 
-    NOTE: Fraction tables must NOT be wrapped in <span> — a block-level
-    <table> inside an inline <span> corrupts QTextBrowser rendering.
+    Hybrid rendering:
+      • Fractions → small inline <img> (matplotlib, sized to match font)
+      • Everything else → real text (Unicode symbols, HTML <sub>/<sup>)
+
+    Because fractions are <img> (not <table>), they stay on the same
+    line as surrounding text — no line-breaking issues.
+
+    Non-LaTeX text is returned as-is (already HTML-escaped).
     """
     parts = re.split(r'(\$[^$]+\$)', text)
     result = []
@@ -219,13 +406,9 @@ def format_latex_in_text(text: str) -> str:
         if part.startswith('$') and part.endswith('$'):
             latex_content = part[1:-1]
             html_math = latex_to_html(latex_content)
-            if '<table' in html_math:
-                # Fraction tables are already block-level — don't wrap in <span>
-                result.append(html_math)
-            else:
-                result.append(
-                    f'<span style="font-style: italic;">{html_math}</span>'
-                )
+            result.append(
+                f'<span style="font-style: italic;">{html_math}</span>'
+            )
         else:
             result.append(part)
     return "".join(result)
@@ -454,6 +637,8 @@ class PreviewWidget(QWidget):
         """Build an HTML representation of the question for QTextBrowser."""
         font = self._font_combo.currentText()
         size = self._font_size_spin.value()
+        # Keep fraction images in sync with current font
+        set_math_font(font, size)
         fig_w = q.figure_width
         opt_h = q.option_image_height
 

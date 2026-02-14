@@ -1,7 +1,8 @@
 """
 Drag-and-drop image upload zone widget.
 
-Accepts image files via drag-and-drop or a file browser dialog.
+Accepts image files via drag-and-drop, file browser dialog,
+or clipboard paste (Ctrl+V). Just click on the zone and paste.
 Emits a signal with the file path when an image is uploaded.
 """
 
@@ -10,10 +11,15 @@ from __future__ import annotations
 from pathlib import Path
 
 from PyQt6.QtCore import pyqtSignal, Qt
-from PyQt6.QtGui import QDragEnterEvent, QDropEvent, QPixmap, QFont
+from PyQt6.QtGui import (
+    QDragEnterEvent, QDropEvent, QPixmap, QFont,
+    QKeyEvent, QKeySequence, QMouseEvent,
+)
 from PyQt6.QtWidgets import (
     QFrame, QVBoxLayout, QLabel, QPushButton, QFileDialog,
 )
+
+from ui.clipboard_utils import clipboard_has_image, save_clipboard_image
 
 SUPPORTED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif", ".webp"}
 
@@ -32,6 +38,7 @@ class DropZone(QFrame):
         super().__init__(parent)
         self.setObjectName("dropZone")
         self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumHeight(200)
         self._setup_ui()
 
@@ -49,14 +56,18 @@ class DropZone(QFrame):
         layout.addWidget(self._icon_label)
 
         # Instruction text
-        self._text_label = QLabel("Drag & drop a scanned question image here")
+        self._text_label = QLabel(
+            "Drag & drop, Browse, or click here and Ctrl+V to paste"
+        )
         self._text_label.setObjectName("subheading")
         self._text_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._text_label.setWordWrap(True)
         layout.addWidget(self._text_label)
 
-        self._hint_label = QLabel("Supports PNG, JPG, BMP, TIFF, WebP")
+        self._hint_label = QLabel("Supports PNG, JPG, BMP, TIFF, WebP — or paste from Snipping Tool / screenshot")
         self._hint_label.setObjectName("muted")
         self._hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._hint_label.setWordWrap(True)
         layout.addWidget(self._hint_label)
 
         # Browse button
@@ -78,6 +89,29 @@ class DropZone(QFrame):
         self._filename_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._filename_label.setVisible(False)
         layout.addWidget(self._filename_label)
+
+    # ── Click to focus + Ctrl+V paste ─────────────────────────
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        """Grab focus when the zone is clicked (so Ctrl+V works)."""
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Handle Ctrl+V to paste an image from clipboard."""
+        if event.matches(QKeySequence.StandardKey.Paste):
+            self._paste_from_clipboard()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _paste_from_clipboard(self) -> None:
+        """Save clipboard image to temp file and emit it."""
+        if not clipboard_has_image():
+            return
+        saved = save_clipboard_image(prefix="scan")
+        if saved and saved.exists():
+            self._handle_file(str(saved))
 
     # ── Drag and Drop ──────────────────────────────────────────
 

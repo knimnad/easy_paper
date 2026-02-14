@@ -33,9 +33,13 @@ LABEL_LETTERS = ["A", "B", "C", "D", "E"]
 
 class OptionEditor(QFrame):
     """Editor for a single option (text input or image display).
-    When in Image mode, Ctrl+V pastes an image from clipboard."""
+
+    Ctrl+V pastes an image from clipboard.  If the option is currently
+    in Text mode, it auto-switches to Image mode on paste.
+    """
 
     changed = pyqtSignal()
+    delete_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -65,7 +69,7 @@ class OptionEditor(QFrame):
 
         # Image preview and browse (hidden by default)
         self._image_label = QLabel("[No image — Browse or Ctrl+V]")
-        self._image_label.setFixedHeight(40)
+        self._image_label.setFixedHeight(50)
         self._image_label.setVisible(False)
         layout.addWidget(self._image_label)
 
@@ -75,13 +79,26 @@ class OptionEditor(QFrame):
         self._image_browse_btn.clicked.connect(self._on_browse_image)
         layout.addWidget(self._image_browse_btn)
 
+        # Delete button
+        self._del_btn = QPushButton("\u2715")
+        self._del_btn.setFixedSize(24, 24)
+        self._del_btn.setObjectName("btnDanger")
+        self._del_btn.setToolTip("Remove this option")
+        self._del_btn.clicked.connect(self.delete_requested.emit)
+        layout.addWidget(self._del_btn)
+
     # ── Ctrl+V paste ───────────────────────────────────────────
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.matches(QKeySequence.StandardKey.Paste) and self._option_type == OptionType.IMAGE:
-            self._paste_image()
-            event.accept()
-            return
+        if event.matches(QKeySequence.StandardKey.Paste):
+            # Auto-switch to Image mode if clipboard has an image
+            from ui.clipboard_utils import clipboard_has_image
+            if clipboard_has_image():
+                if self._option_type == OptionType.TEXT:
+                    self._type_combo.setCurrentIndex(1)  # switch to Image
+                self._paste_image()
+                event.accept()
+                return
         super().keyPressEvent(event)
 
     def _paste_image(self) -> None:
@@ -91,7 +108,7 @@ class OptionEditor(QFrame):
             if saved and saved.exists():
                 self._image_path = saved
                 pix = QPixmap(str(self._image_path))
-                scaled = pix.scaledToHeight(36, Qt.TransformationMode.SmoothTransformation)
+                scaled = pix.scaledToHeight(46, Qt.TransformationMode.SmoothTransformation)
                 self._image_label.setPixmap(scaled)
                 self.changed.emit()
         except Exception:
@@ -121,7 +138,7 @@ class OptionEditor(QFrame):
                 shutil.copy2(src, dest)
                 self._image_path = dest
                 pix = QPixmap(str(self._image_path))
-                scaled = pix.scaledToHeight(36, Qt.TransformationMode.SmoothTransformation)
+                scaled = pix.scaledToHeight(46, Qt.TransformationMode.SmoothTransformation)
                 self._image_label.setPixmap(scaled)
             self.changed.emit()
 
@@ -132,7 +149,7 @@ class OptionEditor(QFrame):
             self._image_path = opt.image_path
             if opt.image_path and opt.image_path.exists():
                 pix = QPixmap(str(opt.image_path))
-                scaled = pix.scaledToHeight(36, Qt.TransformationMode.SmoothTransformation)
+                scaled = pix.scaledToHeight(46, Qt.TransformationMode.SmoothTransformation)
                 self._image_label.setPixmap(scaled)
             else:
                 self._image_label.setText("[Image not found]")
@@ -151,54 +168,124 @@ class OptionEditor(QFrame):
 
 
 class FigureItemWidget(QFrame):
-    """Widget for a single figure in the figures list."""
+    """Widget for a single figure in the figures list.
+
+    Shows a clear thumbnail preview of the figure image with
+    browse (replace), paste (Ctrl+V), and delete buttons.
+    """
 
     delete_requested = pyqtSignal()
+    changed = pyqtSignal()
 
     def __init__(self, fig: Figure, parent=None):
         super().__init__(parent)
         self._fig = fig
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._setup_ui()
 
     def _setup_ui(self) -> None:
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 2, 4, 2)
+        layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(8)
 
-        # Thumbnail
+        # Thumbnail — large enough to actually see the figure
         self._thumb = QLabel()
-        self._thumb.setFixedSize(48, 48)
-        self._thumb.setStyleSheet("background: #2a2a2a; border-radius: 4px;")
+        self._thumb.setFixedSize(100, 80)
+        self._thumb.setStyleSheet(
+            "background: #f0f0f0; border: 1px solid #ccc; border-radius: 4px;"
+        )
         self._thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._update_thumb()
         layout.addWidget(self._thumb)
 
+        # Right side: caption + action buttons
+        right = QVBoxLayout()
+        right.setSpacing(4)
+
         # Caption
-        self._caption = QLabel(self._fig.caption or "Figure")
-        self._caption.setObjectName("muted")
-        layout.addWidget(self._caption, stretch=1)
+        caption_text = self._fig.caption or "Figure"
+        if len(caption_text) > 50:
+            caption_text = caption_text[:47] + "..."
+        self._caption = QLabel(caption_text)
+        self._caption.setWordWrap(True)
+        right.addWidget(self._caption)
 
-        # Delete button
-        self._del_btn = QPushButton("\u2715")
-        self._del_btn.setFixedSize(24, 24)
+        # Action buttons row
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(4)
+
+        self._browse_btn = QPushButton("Browse")
+        self._browse_btn.setFixedHeight(22)
+        self._browse_btn.setObjectName("btnSecondary")
+        self._browse_btn.setToolTip("Replace this figure with a new image")
+        self._browse_btn.clicked.connect(self._on_browse)
+        btn_row.addWidget(self._browse_btn)
+
+        self._paste_btn = QPushButton("Paste")
+        self._paste_btn.setFixedHeight(22)
+        self._paste_btn.setObjectName("btnSecondary")
+        self._paste_btn.setToolTip("Replace with clipboard image (Ctrl+V)")
+        self._paste_btn.clicked.connect(self._on_paste)
+        btn_row.addWidget(self._paste_btn)
+
+        self._del_btn = QPushButton("\u2715 Delete")
+        self._del_btn.setFixedHeight(22)
         self._del_btn.setObjectName("btnDanger")
-        self._del_btn.setToolTip("Remove figure")
-        self._del_btn.clicked.connect(self._on_delete)
-        layout.addWidget(self._del_btn)
+        self._del_btn.setToolTip("Remove this figure")
+        self._del_btn.clicked.connect(self.delete_requested.emit)
+        btn_row.addWidget(self._del_btn)
 
-    def _on_delete(self) -> None:
-        self.delete_requested.emit()
+        btn_row.addStretch()
+        right.addLayout(btn_row)
+
+        layout.addLayout(right, stretch=1)
+
+    # ── Keyboard paste ────────────────────────────────────────
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.matches(QKeySequence.StandardKey.Paste):
+            self._on_paste()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _on_paste(self) -> None:
+        """Replace this figure's image from clipboard."""
+        try:
+            saved = save_clipboard_image(prefix="fig")
+            if saved and saved.exists():
+                self._fig.image_path = saved
+                self._update_thumb()
+                self.changed.emit()
+        except Exception:
+            pass
+
+    def _on_browse(self) -> None:
+        """Replace this figure's image via file browser."""
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Replace Figure Image", "",
+            "Images (*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp);;All Files (*)"
+        )
+        if path:
+            src = Path(path)
+            if src.exists():
+                TEMP_DIR.mkdir(parents=True, exist_ok=True)
+                dest = TEMP_DIR / f"fig_replace_{uuid.uuid4().hex[:8]}.png"
+                shutil.copy2(src, dest)
+                self._fig.image_path = dest
+                self._update_thumb()
+                self.changed.emit()
 
     def _update_thumb(self) -> None:
         if self._fig.image_path and self._fig.image_path.exists():
             pix = QPixmap(str(self._fig.image_path))
             scaled = pix.scaled(
-                44, 44, Qt.AspectRatioMode.KeepAspectRatio,
+                96, 76, Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation
             )
             self._thumb.setPixmap(scaled)
         else:
-            self._thumb.setText("?")
+            self._thumb.setText("[No image]")
 
 
 class PasteFigureListWidget(QListWidget):
@@ -317,8 +404,8 @@ class EditorWidget(QWidget):
         self._figure_list = PasteFigureListWidget()
         self._figure_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self._figure_list.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self._figure_list.setMaximumHeight(120)
-        self._figure_list.setMinimumHeight(60)
+        self._figure_list.setMaximumHeight(300)
+        self._figure_list.setMinimumHeight(90)
         self._figure_list.setStyleSheet(
             "PasteFigureListWidget:focus { border: 2px solid #4A90D9; }"
         )
@@ -368,10 +455,22 @@ class EditorWidget(QWidget):
         item = QListWidgetItem()
         editor = OptionEditor()
         editor.changed.connect(self._on_field_changed)
+        editor.delete_requested.connect(lambda e=editor: self._on_option_delete(e))
         item.setSizeHint(editor.sizeHint().expandedTo(editor.minimumSizeHint()))
         self._option_list.addItem(item)
         self._option_list.setItemWidget(item, editor)
         self._on_field_changed()
+
+    def _on_option_delete(self, editor: OptionEditor) -> None:
+        """Remove an option when its delete button (✕) is clicked."""
+        if not self._option_list:
+            return
+        for i in range(self._option_list.count()):
+            item = self._option_list.item(i)
+            if self._option_list.itemWidget(item) is editor:
+                self._option_list.takeItem(i)
+                self._on_field_changed()
+                return
 
     def _on_add_figure(self) -> None:
         """Open file dialog to add a figure image."""
@@ -406,7 +505,8 @@ class EditorWidget(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, id(fig))
             widget = FigureItemWidget(fig)
             widget.delete_requested.connect(lambda w=widget: self._on_figure_delete(w))
-            item.setSizeHint(QSize(200, 56))
+            widget.changed.connect(self._on_field_changed)
+            item.setSizeHint(QSize(300, 92))  # large enough for 80px thumbnail
             self._figure_list.addItem(item)
             self._figure_list.setItemWidget(item, widget)
 
@@ -444,6 +544,7 @@ class EditorWidget(QWidget):
                 editor = OptionEditor()
                 editor.load_option(opt)
                 editor.changed.connect(self._on_field_changed)
+                editor.delete_requested.connect(lambda e=editor: self._on_option_delete(e))
                 item.setSizeHint(editor.sizeHint().expandedTo(editor.minimumSizeHint()))
                 self._option_list.addItem(item)
                 self._option_list.setItemWidget(item, editor)

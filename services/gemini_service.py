@@ -67,8 +67,18 @@ EXTRACTION_PROMPT = r"""You are an expert exam paper digitizer. Analyze the prov
      If each on its own row → `[1, 1, 1, 1, 1]`
    If all options are text, omit `"options_section"` or set it to null.
 
-4. **Figures/Diagrams:** Identify ALL embedded figures/diagrams WITHIN the question (NOT the option images). These appear between the question text and the options, or beside the question text.
-   For each figure provide a bounding box `[ymin, xmin, ymax, xmax]` (0–1000 scale). Make the box GENEROUS — larger is better than cutting off content.
+4. **Figures/Diagrams — BOUNDING BOX ACCURACY IS CRITICAL:**
+   Identify ALL embedded figures/diagrams WITHIN the question (NOT the option images).
+   These appear between the question text and the options, or beside the question text.
+   For each figure provide a bounding box `[ymin, xmin, ymax, xmax]` (0–1000 scale).
+
+   **BOUNDING BOX RULES (figures AND options_section):**
+   - The box MUST cover the COMPLETE visual content — every line, label, arrow, and annotation.
+   - Add **at least 30 units of margin** on ALL sides beyond the visible content edges.
+   - NEVER cut off any part of a diagram. If in doubt, make the box LARGER.
+   - The box should NOT include question text or unrelated content above/below the figure.
+   - For figures that sit beside question text, the box should tightly wrap ONLY the figure.
+   - Double-check: Is every part of the diagram inside the box? Axes labels? Arrows? Legends?
    If there are no question figures (other than option images), return an empty list.
 
 5. Return ONLY valid JSON — no markdown fences, no extra text.
@@ -156,11 +166,29 @@ class GeminiService:
                 ],
                 config=types.GenerateContentConfig(
                     temperature=0.1,  # Low temp for structured output
-                    max_output_tokens=8192,
+                    max_output_tokens=16384,  # generous limit to avoid truncation
                 ),
             )
         except Exception as exc:
             error_str = str(exc)
+            # ── Network / DNS errors ──────────────────────────────
+            if "getaddrinfo" in error_str or "Name or service not known" in error_str:
+                raise RuntimeError(
+                    "No internet connection.\n\n"
+                    "Could not reach the Gemini API server.\n"
+                    "Please check your network connection and try again."
+                ) from exc
+            if ("ConnectionError" in type(exc).__name__
+                    or "TimeoutError" in type(exc).__name__
+                    or "ConnectTimeout" in error_str
+                    or "ConnectionRefused" in error_str
+                    or "NewConnectionError" in error_str):
+                raise RuntimeError(
+                    "Network connection failed.\n\n"
+                    "Could not connect to the Gemini API.\n"
+                    "Please check your internet connection or firewall settings."
+                ) from exc
+            # ── API quota exhausted ───────────────────────────────
             if "429" in error_str or "RESOURCE_EXHAUSTED" in error_str:
                 raise RuntimeError(
                     "API quota exhausted. Your free-tier daily limit for "
@@ -170,6 +198,7 @@ class GeminiService:
                     "  2. Switch to a different model in Settings\n"
                     "  3. Enable billing at https://aistudio.google.com/"
                 ) from exc
+            # ── Model not found ───────────────────────────────────
             if "404" in error_str or "NOT_FOUND" in error_str:
                 raise RuntimeError(
                     f"Model '{self._model_name}' was not found.\n\n"
@@ -177,6 +206,13 @@ class GeminiService:
                     "  • gemini-2.0-flash\n"
                     "  • gemini-2.5-flash\n"
                     "  • gemini-1.5-flash"
+                ) from exc
+            # ── API key invalid ───────────────────────────────────
+            if "401" in error_str or "403" in error_str or "API_KEY_INVALID" in error_str:
+                raise RuntimeError(
+                    "Invalid API key.\n\n"
+                    "Your Gemini API key was rejected.\n"
+                    "Please check your API key in Settings."
                 ) from exc
             raise
 
@@ -225,10 +261,81 @@ class GeminiService:
                         except json.JSONDecodeError:
                             break
 
+        # Strategy 4: Repair truncated JSON — close unclosed brackets/braces
+        if match:
+            fragment = cleaned[match.start():]
+            repaired = GeminiService._repair_truncated_json(fragment)
+            if repaired is not None:
+                logger.warning("Repaired truncated JSON response")
+                return repaired
+
         logger.error("Failed to parse Gemini JSON from response:\n%s", text[:500])
         raise ValueError(
             f"Could not parse Gemini response as JSON:\n{text[:500]}"
         )
+
+    @staticmethod
+    def _repair_truncated_json(fragment: str) -> Optional[dict]:
+        """Attempt to repair a truncated JSON string.
+
+        When Gemini hits its token limit the response is cut off mid-JSON.
+        This function:
+          1. Removes the last (likely broken) value/token
+          2. Closes all unclosed brackets, braces, and strings
+          3. Tries to parse the result
+        """
+        # Strip trailing partial value (after last comma or opening bracket)
+        # Find the last "safe" position: after a complete value
+        s = fragment.rstrip()
+
+        # Remove trailing partial token (cut back to last comma, [ or {)
+        for end_char in (',', '[', '{', ':'):
+            idx = s.rfind(end_char)
+            if idx > 0:
+                candidate = s[:idx]
+                # Close all unclosed delimiters
+                closed = GeminiService._close_json(candidate)
+                try:
+                    return json.loads(closed)
+                except json.JSONDecodeError:
+                    continue
+
+        return None
+
+    @staticmethod
+    def _close_json(s: str) -> str:
+        """Close all unclosed JSON delimiters (strings, arrays, objects)."""
+        in_string = False
+        escape = False
+        stack: list[str] = []
+
+        for ch in s:
+            if escape:
+                escape = False
+                continue
+            if ch == '\\' and in_string:
+                escape = True
+                continue
+            if ch == '"':
+                in_string = not in_string
+                continue
+            if in_string:
+                continue
+            if ch in ('{', '['):
+                stack.append(ch)
+            elif ch == '}' and stack and stack[-1] == '{':
+                stack.pop()
+            elif ch == ']' and stack and stack[-1] == '[':
+                stack.pop()
+
+        result = s
+        if in_string:
+            result += '"'
+        # Close in reverse order
+        for opener in reversed(stack):
+            result += ']' if opener == '[' else '}'
+
+        return result
 
     @staticmethod
     def _get_field(data: dict, *keys: str, default="") -> str:
