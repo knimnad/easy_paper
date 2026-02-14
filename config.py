@@ -24,6 +24,9 @@ SETTINGS_FILE = SETTINGS_DIR / "settings.json"
 DEFAULT_SETTINGS = {
     "gemini_api_key": "",
     "gemini_model": "gemini-2.5-flash",
+    "groq_api_key": "",
+    "groq_model": "meta-llama/llama-4-scout-17b-16e-instruct",
+    "active_provider": "gemini",        # "gemini" or "groq"
     "default_export_dir": str(Path.home() / "Documents"),
     "max_image_width_inches": 2.8,
     "font_name": "Times New Roman",
@@ -43,10 +46,13 @@ def load_settings() -> dict:
             settings.update(saved)
         except (json.JSONDecodeError, IOError):
             pass
-    # Also check environment variable for API key
-    env_key = os.environ.get("GEMINI_API_KEY", "")
-    if env_key and not settings["gemini_api_key"]:
-        settings["gemini_api_key"] = env_key
+    # Also check environment variables for API keys
+    env_gemini = os.environ.get("GEMINI_API_KEY", "")
+    if env_gemini and not settings["gemini_api_key"]:
+        settings["gemini_api_key"] = env_gemini
+    env_groq = os.environ.get("GROQ_API_KEY", "")
+    if env_groq and not settings["groq_api_key"]:
+        settings["groq_api_key"] = env_groq
     return settings
 
 

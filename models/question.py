@@ -20,6 +20,12 @@ class OptionType(Enum):
     IMAGE = "image"
 
 
+class FigureLayout(Enum):
+    """How figures are positioned relative to the question text."""
+    CENTER = "center"       # Figure centred below question text (default)
+    SIDE = "side"           # Figure floated to the right of question text
+
+
 @dataclass
 class BoundingBox:
     """
@@ -128,6 +134,7 @@ class Question:
         options: List of 5 OptionItems (A-E).
         figures: List of Figure objects embedded in the question.
         option_columns: How many columns to lay out options in (1/2/3/5).
+        figure_layout: How figures are positioned (CENTER or SIDE).
         figure_width: Display width for figure images (pixels).
         option_image_height: Display height for image-type options (pixels).
         source_image_path: Path to the original uploaded image.
@@ -139,6 +146,7 @@ class Question:
     options: list[OptionItem] = field(default_factory=list)
     figures: list[Figure] = field(default_factory=list)
     option_columns: int = 2
+    figure_layout: FigureLayout = FigureLayout.CENTER
     figure_width: int = 350
     option_image_height: int = 60
     source_image_path: Optional[Path] = None

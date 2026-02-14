@@ -38,7 +38,7 @@ from PyQt6.QtWidgets import (
 )
 
 from config import TEMP_DIR
-from models.question import Question, OptionType
+from models.question import Question, OptionType, FigureLayout
 
 logger = logging.getLogger(__name__)
 
@@ -517,6 +517,20 @@ class PreviewWidget(QWidget):
 
         tb.addWidget(self._separator())
 
+        # Figure layout / structure (per-question)
+        tb.addWidget(QLabel("Structure:"))
+        self._structure_combo = QComboBox()
+        self._structure_combo.addItems(["Figure Center", "Figure Side"])
+        self._structure_combo.setFixedWidth(120)
+        self._structure_combo.setToolTip(
+            "Figure Center — figure below question text\n"
+            "Figure Side — figure to the right of question text"
+        )
+        self._structure_combo.currentIndexChanged.connect(self._on_question_setting_changed)
+        tb.addWidget(self._structure_combo)
+
+        tb.addWidget(self._separator())
+
         # Figure width (per-question)
         tb.addWidget(QLabel("Fig W:"))
         self._fig_width_spin = QSpinBox()
@@ -595,6 +609,9 @@ class PreviewWidget(QWidget):
         idx = self._cols_combo.findText(str(q.option_columns))
         if idx >= 0:
             self._cols_combo.setCurrentIndex(idx)
+        # Figure layout
+        struct_idx = 0 if q.figure_layout == FigureLayout.CENTER else 1
+        self._structure_combo.setCurrentIndex(struct_idx)
         self._fig_width_spin.setValue(q.figure_width)
         self._opt_height_spin.setValue(q.option_image_height)
 
@@ -607,6 +624,10 @@ class PreviewWidget(QWidget):
             q.option_columns = int(self._cols_combo.currentText())
         except ValueError:
             q.option_columns = 2
+        q.figure_layout = (
+            FigureLayout.SIDE if self._structure_combo.currentIndex() == 1
+            else FigureLayout.CENTER
+        )
         q.figure_width = self._fig_width_spin.value()
         q.option_image_height = self._opt_height_spin.value()
 
@@ -641,6 +662,7 @@ class PreviewWidget(QWidget):
         set_math_font(font, size)
         fig_w = q.figure_width
         opt_h = q.option_image_height
+        layout = q.figure_layout
 
         parts = []
         parts.append(
@@ -648,40 +670,77 @@ class PreviewWidget(QWidget):
             f'font-size: {size}pt; padding: 16px 20px; line-height: 1.7; color: #000;">'
         )
 
-        # Question number and text (table layout for hanging indent)
         num = q.number if q.number > 0 else "?"
         q_text = format_question_text(q.text)
-        parts.append(
-            f'<table width="100%" cellpadding="0" cellspacing="0"'
-            f' style="margin-bottom: 2px; margin-top: 14px;">'
-            f'<tr>'
-            f'<td width="1%" style="vertical-align: top; white-space: nowrap; '
-            f'font-size: {size}pt; padding-right: 6px;">'
-            f'<b>{num}.</b></td>'
-            f'<td width="99%" style="font-size: {size}pt; text-align: justify;">'
-            f'{q_text}</td>'
-            f'</tr></table>'
-        )
 
-        # Figures
+        # Collect figure HTML snippets
+        fig_html_list = []
         for fig in q.figures:
             if fig.image_path and fig.image_path.exists():
                 file_url = "file:///" + str(fig.image_path).replace("\\", "/")
-                parts.append(
-                    f'<p style="text-align: center; margin: 12px 0;">'
-                    f'<img src="{file_url}" width="{fig_w}" />'
-                    f'</p>'
-                )
+                fig_piece = f'<img src="{file_url}" width="{fig_w}" />'
                 if fig.caption:
-                    parts.append(
-                        f'<p style="text-align: center; font-style: italic; '
-                        f'font-size: {max(size - 2, 8)}pt; color: #555; margin-top: 2px;">'
-                        f'{html.escape(fig.caption)}</p>'
+                    cap = html.escape(fig.caption)
+                    fig_piece += (
+                        f'<br/><span style="font-style: italic; '
+                        f'font-size: {max(size - 2, 8)}pt; color: #555;">'
+                        f'{cap}</span>'
                     )
+                fig_html_list.append(fig_piece)
 
-        # Options
-        if q.options:
-            parts.append(self._render_options(q.options, q.option_columns, size, opt_h))
+        has_figs = len(fig_html_list) > 0
+
+        if layout == FigureLayout.SIDE and has_figs:
+            # ── Side layout: text + options on left, figure(s) on right ─
+            # Options go INSIDE the left cell so they sit directly
+            # below the question text, filling the space beside the figure.
+            figs_combined = "<br/>".join(fig_html_list)
+            opts_html = ""
+            if q.options:
+                opts_html = self._render_options(
+                    q.options, q.option_columns, size, opt_h
+                )
+            parts.append(
+                f'<table width="100%" cellpadding="0" cellspacing="0"'
+                f' style="margin-bottom: 2px; margin-top: 14px;">'
+                f'<tr>'
+                # Question number
+                f'<td width="1%" style="vertical-align: top; white-space: nowrap; '
+                f'font-size: {size}pt; padding-right: 6px;">'
+                f'<b>{num}.</b></td>'
+                # Question text + options stacked on the left
+                f'<td style="font-size: {size}pt; text-align: justify; '
+                f'vertical-align: top; padding-right: 10px;">'
+                f'{q_text}'
+                f'{opts_html}'
+                f'</td>'
+                # Figure(s) on the right
+                f'<td width="{fig_w + 20}px" style="vertical-align: top; '
+                f'text-align: center;">'
+                f'{figs_combined}</td>'
+                f'</tr></table>'
+            )
+        else:
+            # ── Center layout (default): text above, figure below ─
+            parts.append(
+                f'<table width="100%" cellpadding="0" cellspacing="0"'
+                f' style="margin-bottom: 2px; margin-top: 14px;">'
+                f'<tr>'
+                f'<td width="1%" style="vertical-align: top; white-space: nowrap; '
+                f'font-size: {size}pt; padding-right: 6px;">'
+                f'<b>{num}.</b></td>'
+                f'<td width="99%" style="font-size: {size}pt; text-align: justify;">'
+                f'{q_text}</td>'
+                f'</tr></table>'
+            )
+            for fh in fig_html_list:
+                parts.append(
+                    f'<p style="text-align: center; margin: 12px 0;">{fh}</p>'
+                )
+
+            # Options (center layout — outside the question table)
+            if q.options:
+                parts.append(self._render_options(q.options, q.option_columns, size, opt_h))
 
         parts.append("</div>")
         return "\n".join(parts)

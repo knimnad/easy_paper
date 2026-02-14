@@ -9,18 +9,21 @@ and figures. Ctrl+V pastes images from clipboard into figures or options.
 
 from __future__ import annotations
 
+import logging
 import shutil
 import uuid
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import pyqtSignal, Qt, QSize
+logger = logging.getLogger(__name__)
+
+from PyQt6.QtCore import pyqtSignal, Qt
 from PyQt6.QtGui import QFont, QPixmap, QKeyEvent, QKeySequence
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QLineEdit, QScrollArea, QFrame, QPushButton,
     QComboBox, QListWidget, QListWidgetItem, QAbstractItemView,
-    QFileDialog, QSizePolicy,
+    QFileDialog,
 )
 
 from config import TEMP_DIR
@@ -31,11 +34,32 @@ from ui.clipboard_utils import save_clipboard_image
 LABEL_LETTERS = ["A", "B", "C", "D", "E"]
 
 
+class _PasteAwareLineEdit(QLineEdit):
+    """QLineEdit that detects Ctrl+V when clipboard has an image.
+
+    Instead of pasting text, it emits ``image_paste_requested`` so the
+    parent OptionEditor can switch to Image mode and paste the image.
+    When clipboard has text (no image), normal paste proceeds.
+    """
+
+    image_paste_requested = pyqtSignal()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.matches(QKeySequence.StandardKey.Paste):
+            from ui.clipboard_utils import clipboard_has_image
+            if clipboard_has_image():
+                self.image_paste_requested.emit()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+
 class OptionEditor(QFrame):
     """Editor for a single option (text input or image display).
 
-    Ctrl+V pastes an image from clipboard.  If the option is currently
-    in Text mode, it auto-switches to Image mode on paste.
+    Ctrl+V pastes an image from clipboard anywhere in the option row —
+    in the text field, on the image area, or on the frame itself.
+    Auto-switches to Image mode when an image is pasted.
     """
 
     changed = pyqtSignal()
@@ -61,14 +85,15 @@ class OptionEditor(QFrame):
         self._type_combo.currentIndexChanged.connect(self._on_type_changed)
         layout.addWidget(self._type_combo)
 
-        # Text input
-        self._text_edit = QLineEdit()
-        self._text_edit.setPlaceholderText("Option text (LaTeX ok: $...$)")
+        # Text input — uses custom subclass that intercepts Ctrl+V with image
+        self._text_edit = _PasteAwareLineEdit()
+        self._text_edit.setPlaceholderText("Option text (LaTeX ok: $...$). Ctrl+V to paste image.")
         self._text_edit.textChanged.connect(lambda: self.changed.emit())
+        self._text_edit.image_paste_requested.connect(self._do_image_paste)
         layout.addWidget(self._text_edit, stretch=1)
 
         # Image preview and browse (hidden by default)
-        self._image_label = QLabel("[No image — Browse or Ctrl+V]")
+        self._image_label = QLabel("[No image — click here, then Ctrl+V]")
         self._image_label.setFixedHeight(50)
         self._image_label.setVisible(False)
         layout.addWidget(self._image_label)
@@ -90,16 +115,20 @@ class OptionEditor(QFrame):
     # ── Ctrl+V paste ───────────────────────────────────────────
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Handle Ctrl+V on the frame itself (when Image mode is active)."""
         if event.matches(QKeySequence.StandardKey.Paste):
-            # Auto-switch to Image mode if clipboard has an image
             from ui.clipboard_utils import clipboard_has_image
             if clipboard_has_image():
-                if self._option_type == OptionType.TEXT:
-                    self._type_combo.setCurrentIndex(1)  # switch to Image
-                self._paste_image()
+                self._do_image_paste()
                 event.accept()
                 return
         super().keyPressEvent(event)
+
+    def _do_image_paste(self) -> None:
+        """Switch to Image mode (if needed) and paste from clipboard."""
+        if self._option_type == OptionType.TEXT:
+            self._type_combo.setCurrentIndex(1)  # switch to Image
+        self._paste_image()
 
     def _paste_image(self) -> None:
         """Paste image from clipboard for this option."""
@@ -182,6 +211,11 @@ class FigureItemWidget(QFrame):
         self._fig = fig
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._setup_ui()
+
+    @property
+    def figure(self) -> Figure:
+        """The Figure data object this widget represents."""
+        return self._fig
 
     def _setup_ui(self) -> None:
         layout = QHBoxLayout(self)
@@ -288,17 +322,77 @@ class FigureItemWidget(QFrame):
             self._thumb.setText("[No image]")
 
 
-class PasteFigureListWidget(QListWidget):
-    """QListWidget that accepts Ctrl+V to paste a figure image.
-    Shows a hint when focused so users know they can paste."""
+class FigureListWidget(QFrame):
+    """Container widget that displays figure items in a vertical layout.
+
+    Uses a simple QVBoxLayout instead of QListWidget to avoid the
+    unreliable setItemWidget() behaviour in PyQt6. Click anywhere in
+    this widget (even on the empty placeholder area) to focus it,
+    then press Ctrl+V to paste a figure image from the clipboard.
+    """
 
     paste_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        # Placeholder text when empty
-        self._placeholder = "Click here, then Ctrl+V to paste a figure image"
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setMinimumHeight(80)
+        self.setMaximumHeight(400)
+        self.setStyleSheet(
+            "FigureListWidget { border: 1px solid #ccc; border-radius: 4px; }"
+            "FigureListWidget:focus { border: 2px solid #4A90D9; "
+            "background-color: #f0f7ff; }"
+        )
+
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(6, 6, 6, 6)
+        self._layout.setSpacing(6)
+
+        # Placeholder label shown when there are no figures
+        self._placeholder = QLabel("Click here, then Ctrl+V to paste a figure image")
+        self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._placeholder.setStyleSheet("color: #999; padding: 16px 0;")
+        self._layout.addWidget(self._placeholder)
+
+        self._layout.addStretch()
+
+    # ── Public helpers ─────────────────────────────────────────
+
+    def add_figure_widget(self, widget: FigureItemWidget) -> None:
+        """Insert a figure widget before the trailing stretch."""
+        idx = self._layout.count() - 1           # before stretch
+        self._layout.insertWidget(idx, widget)
+        self._refresh_placeholder()
+
+    def clear_figures(self) -> None:
+        """Remove every FigureItemWidget (keeps placeholder + stretch)."""
+        to_remove: list[QWidget] = []
+        for i in range(self._layout.count()):
+            item = self._layout.itemAt(i)
+            w = item.widget() if item else None
+            if isinstance(w, FigureItemWidget):
+                to_remove.append(w)
+        for w in to_remove:
+            self._layout.removeWidget(w)
+            w.setParent(None)
+            w.deleteLater()
+        self._refresh_placeholder()
+
+    def figure_widgets(self) -> list[FigureItemWidget]:
+        """Return all FigureItemWidget children in layout order."""
+        result: list[FigureItemWidget] = []
+        for i in range(self._layout.count()):
+            item = self._layout.itemAt(i)
+            w = item.widget() if item else None
+            if isinstance(w, FigureItemWidget):
+                result.append(w)
+        return result
+
+    # ── Internal ───────────────────────────────────────────────
+
+    def _refresh_placeholder(self) -> None:
+        has_figures = len(self.figure_widgets()) > 0
+        self._placeholder.setVisible(not has_figures)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.matches(QKeySequence.StandardKey.Paste):
@@ -308,19 +402,9 @@ class PasteFigureListWidget(QListWidget):
         super().keyPressEvent(event)
 
     def mousePressEvent(self, event) -> None:
-        """Ensure we grab focus when clicked (even on empty area)."""
+        """Grab focus when clicked — even on empty area."""
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         super().mousePressEvent(event)
-
-    def paintEvent(self, event) -> None:
-        """Draw placeholder text when list is empty."""
-        super().paintEvent(event)
-        if self.count() == 0:
-            from PyQt6.QtGui import QPainter, QColor
-            painter = QPainter(self.viewport())
-            painter.setPen(QColor(150, 150, 150))
-            painter.drawText(self.viewport().rect(), Qt.AlignmentFlag.AlignCenter, self._placeholder)
-            painter.end()
 
 
 class EditorWidget(QWidget):
@@ -338,7 +422,7 @@ class EditorWidget(QWidget):
         super().__init__(parent)
         self._current_question: Optional[Question] = None
         self._option_list: Optional[QListWidget] = None
-        self._figure_list: Optional[PasteFigureListWidget] = None
+        self._figure_list: Optional[FigureListWidget] = None
         self._loading = False
         self._setup_ui()
 
@@ -384,37 +468,24 @@ class EditorWidget(QWidget):
         form.addWidget(self._text_edit)
 
         # Figures section
-        fig_label = QLabel("Figures (drag to reorder, Ctrl+V to paste):")
+        fig_label = QLabel("Figures (click below, then Ctrl+V to paste):")
         form.addWidget(fig_label)
         fig_row = QHBoxLayout()
-        self._add_fig_btn = QPushButton("+ Add Figure")
+        self._add_fig_btn = QPushButton("+ Browse Figure")
         self._add_fig_btn.setObjectName("btnSecondary")
+        self._add_fig_btn.setToolTip("Browse for a figure image file")
         self._add_fig_btn.clicked.connect(self._on_add_figure)
         fig_row.addWidget(self._add_fig_btn)
-
-        self._paste_fig_btn = QPushButton("Paste Image (Ctrl+V)")
-        self._paste_fig_btn.setObjectName("btnSecondary")
-        self._paste_fig_btn.setToolTip("Paste a figure image from clipboard")
-        self._paste_fig_btn.clicked.connect(self._on_paste_figure)
-        fig_row.addWidget(self._paste_fig_btn)
-
         fig_row.addStretch()
         form.addLayout(fig_row)
 
-        self._figure_list = PasteFigureListWidget()
-        self._figure_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self._figure_list.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self._figure_list.setMaximumHeight(300)
-        self._figure_list.setMinimumHeight(90)
-        self._figure_list.setStyleSheet(
-            "PasteFigureListWidget:focus { border: 2px solid #4A90D9; }"
-        )
+        self._figure_list = FigureListWidget()
         self._figure_list.paste_requested.connect(self._on_paste_figure)
         form.addWidget(self._figure_list)
 
         # Options section
         opt_header = QHBoxLayout()
-        opt_header.addWidget(QLabel("Options (drag to reorder):"))
+        opt_header.addWidget(QLabel("Options (Ctrl+V to paste image, drag to reorder):"))
         opt_header.addStretch()
         self._add_opt_btn = QPushButton("+ Add Option")
         self._add_opt_btn.setObjectName("btnSecondary")
@@ -499,29 +570,29 @@ class EditorWidget(QWidget):
         """Repopulate figure list from current question."""
         if not self._figure_list or not self._current_question:
             return
-        self._figure_list.clear()
+        self._figure_list.clear_figures()
+        n = len(self._current_question.figures)
+        logger.info("_sync_figure_list: %d figure(s) in question", n)
         for fig in self._current_question.figures:
-            item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, id(fig))
+            logger.info("  figure: path=%s exists=%s caption=%r",
+                        fig.image_path,
+                        fig.image_path.exists() if fig.image_path else False,
+                        fig.caption)
             widget = FigureItemWidget(fig)
             widget.delete_requested.connect(lambda w=widget: self._on_figure_delete(w))
             widget.changed.connect(self._on_field_changed)
-            item.setSizeHint(QSize(300, 92))  # large enough for 80px thumbnail
-            self._figure_list.addItem(item)
-            self._figure_list.setItemWidget(item, widget)
+            self._figure_list.add_figure_widget(widget)
 
     def _on_figure_delete(self, widget: FigureItemWidget) -> None:
         """Remove figure when delete button is clicked."""
         if not self._current_question or not self._figure_list:
             return
-        for i in range(self._figure_list.count()):
-            item = self._figure_list.item(i)
-            if self._figure_list.itemWidget(item) is widget:
-                fig_id = item.data(Qt.ItemDataRole.UserRole)
-                self._current_question.figures = [f for f in self._current_question.figures if id(f) != fig_id]
-                self._sync_figure_list()
-                self._on_field_changed()
-                return
+        fig_to_remove = widget.figure
+        self._current_question.figures = [
+            f for f in self._current_question.figures if f is not fig_to_remove
+        ]
+        self._sync_figure_list()
+        self._on_field_changed()
 
     # ── Public API ─────────────────────────────────────────────
 
@@ -571,16 +642,14 @@ class EditorWidget(QWidget):
                 new_options.append(widget.to_option_item(label))
         q.options = new_options
 
-        # Rebuild figures from list order
-        new_figures = []
-        for i in range(self._figure_list.count()):
-            item = self._figure_list.item(i)
-            fig_id = item.data(Qt.ItemDataRole.UserRole)
-            for fig in q.figures:
-                if id(fig) == fig_id:
-                    new_figures.append(fig)
-                    break
-        q.figures = new_figures
+        # Rebuild figures from widget order (only if the list has widgets;
+        # if the figure area is empty but the question had figures,
+        # preserve the originals to avoid accidental data loss).
+        fig_widgets = self._figure_list.figure_widgets()
+        if fig_widgets:
+            q.figures = [w.figure for w in fig_widgets]
+        elif not q.figures:
+            q.figures = []
 
         return q
 
@@ -590,7 +659,7 @@ class EditorWidget(QWidget):
         self._num_edit.clear()
         self._text_edit.clear()
         self._option_list.clear()
-        self._figure_list.clear()
+        self._figure_list.clear_figures()
 
     def _on_field_changed(self) -> None:
         if self._loading:

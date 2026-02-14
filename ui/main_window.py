@@ -2,7 +2,7 @@
 Main application window.
 
 Orchestrates all UI components: drop zone, question list, editor, preview,
-and export actions. Manages the Gemini API calls in a background thread.
+and export actions. Manages the LLM API calls in a background thread.
 """
 
 from __future__ import annotations
@@ -21,8 +21,10 @@ from PyQt6.QtWidgets import (
 )
 
 from config import load_settings, save_settings, APP_NAME, APP_VERSION
-from models.question import Question
+from models.question import Question, FigureLayout
+from services.llm_service import LLMService
 from services.gemini_service import GeminiService
+from services.groq_service import GroqService
 from services.image_service import ImageService
 from services.docx_service import DocxService
 from ui.drop_zone import DropZone
@@ -37,41 +39,41 @@ logger = logging.getLogger(__name__)
 
 
 # ────────────────────────────────────────────────────────────────────
-# Background worker for Gemini API calls
+# Background worker for LLM API calls
 # ────────────────────────────────────────────────────────────────────
 
-class _GeminiWorkerSignals(QObject):
-    """Signals for the Gemini background worker."""
+class _LLMWorkerSignals(QObject):
+    """Signals for the LLM background worker."""
     finished = pyqtSignal(object)    # Question
     error = pyqtSignal(str)          # error message
 
 
-class GeminiWorker(QThread):
-    """Runs Gemini extraction in a background thread."""
+class LLMWorker(QThread):
+    """Runs LLM extraction in a background thread."""
 
     def __init__(
         self,
-        gemini_service: GeminiService,
+        llm_service: LLMService,
         image_service: ImageService,
         image_path: Path,
     ):
         super().__init__()
-        self.signals = _GeminiWorkerSignals()
-        self._gemini = gemini_service
+        self.signals = _LLMWorkerSignals()
+        self._llm = llm_service
         self._image_svc = image_service
         self._image_path = image_path
 
     def run(self) -> None:
         try:
-            # Step 1: Extract question via Gemini
-            question = self._gemini.extract_question(self._image_path)
+            # Step 1: Extract question via the active LLM provider
+            question = self._llm.extract_question(self._image_path)
 
             # Step 2: Crop image regions (options & figures)
             self._image_svc.process_question(question)
 
             self.signals.finished.emit(question)
         except Exception as exc:
-            logger.error("Gemini worker error: %s", exc, exc_info=True)
+            logger.error("LLM worker error: %s", exc, exc_info=True)
             self.signals.error.emit(str(exc))
 
 
@@ -91,17 +93,34 @@ class MainWindow(QMainWindow):
         # Load settings
         self._settings = load_settings()
 
-        # Services
+        # LLM Services — both are created once; we switch between them
         self._gemini = GeminiService(
             api_key=self._settings.get("gemini_api_key", ""),
             model_name=self._settings.get("gemini_model", "gemini-2.5-flash"),
+        )
+        self._groq = GroqService(
+            api_key=self._settings.get("groq_api_key", ""),
+            model_name=self._settings.get(
+                "groq_model",
+                "meta-llama/llama-4-scout-17b-16e-instruct",
+            ),
+        )
+        self._active_provider: str = self._settings.get(
+            "active_provider", "gemini"
         )
         self._image_svc = ImageService()
         self._docx_svc = self._create_docx_service()
 
         # State
         self._questions: dict[str, Question] = {}  # id -> Question
-        self._active_worker: Optional[GeminiWorker] = None
+        self._active_worker: Optional[LLMWorker] = None
+
+        # Sticky defaults — last-used per-question settings become
+        # defaults for the next generated question.
+        self._default_option_columns: int = 2
+        self._default_figure_layout: FigureLayout = FigureLayout.CENTER
+        self._default_figure_width: int = 350
+        self._default_option_image_height: int = 60
 
         # Build UI
         self._setup_toolbar()
@@ -117,6 +136,15 @@ class MainWindow(QMainWindow):
         self._paper_preview.set_title(self._settings.get("paper_title", "Examination Paper"))
         self._preview.set_font(_init_font)
         self._preview.set_font_size(_init_size)
+
+    # ── Active LLM service ────────────────────────────────────
+
+    @property
+    def _llm_service(self) -> LLMService:
+        """Return whichever LLM service is currently active."""
+        if self._active_provider == "groq":
+            return self._groq
+        return self._gemini
 
     # ── Service factory ────────────────────────────────────────
 
@@ -157,7 +185,7 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
 
         self._act_settings = QAction("Settings", self)
-        self._act_settings.setToolTip("Configure API key and export settings")
+        self._act_settings.setToolTip("Configure LLM provider and model")
         self._act_settings.triggered.connect(self._on_open_settings)
         toolbar.addAction(self._act_settings)
 
@@ -252,21 +280,29 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "File Not Found", f"Cannot find: {file_path}")
             return
 
-        # Check API key
-        if not self._settings.get("gemini_api_key"):
-            reply = QMessageBox.question(
+        # Check API key for the active provider
+        if self._active_provider == "groq":
+            key_name = "groq_api_key"
+            provider_label = "Groq"
+        else:
+            key_name = "gemini_api_key"
+            provider_label = "Gemini"
+
+        if not self._settings.get(key_name):
+            QMessageBox.warning(
                 self,
                 "API Key Required",
-                "No Gemini API key is configured. Open settings now?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                f"No {provider_label} API key is configured.\n\n"
+                f"Please set '{key_name}' in\n"
+                f"  ~/.easy_paper/settings.json\n"
+                f"or set the environment variable "
+                f"{'GROQ_API_KEY' if self._active_provider == 'groq' else 'GEMINI_API_KEY'}.",
             )
-            if reply == QMessageBox.StandardButton.Yes:
-                self._on_open_settings()
             return
 
-        # Start background worker
-        self._set_processing(True, f"Processing {path.name}...")
-        self._active_worker = GeminiWorker(self._gemini, self._image_svc, path)
+        # Start background worker with the active LLM service
+        self._set_processing(True, f"Processing {path.name} via {provider_label}...")
+        self._active_worker = LLMWorker(self._llm_service, self._image_svc, path)
         self._active_worker.signals.finished.connect(self._on_extraction_done)
         self._active_worker.signals.error.connect(self._on_extraction_error)
         self._active_worker.start()
@@ -277,6 +313,12 @@ class MainWindow(QMainWindow):
         """Handle successful question extraction."""
         self._set_processing(False)
         question.number = self._question_list.count() + 1
+
+        # Apply sticky defaults from the last question the user configured
+        question.option_columns = self._default_option_columns
+        question.figure_layout = self._default_figure_layout
+        question.figure_width = self._default_figure_width
+        question.option_image_height = self._default_option_image_height
 
         # Store and display
         self._questions[question.id] = question
@@ -335,6 +377,12 @@ class MainWindow(QMainWindow):
         """Update store and list when the preview toolbar modifies a question."""
         self._questions[question.id] = question
         self._question_list.update_question(question)
+
+        # Remember these settings as defaults for next new question
+        self._default_option_columns = question.option_columns
+        self._default_figure_layout = question.figure_layout
+        self._default_figure_width = question.figure_width
+        self._default_option_image_height = question.option_image_height
 
     # ── Slot: Tab changed ──────────────────────────────────────
 
@@ -568,12 +616,33 @@ class MainWindow(QMainWindow):
         """Open the settings dialog."""
         dialog = SettingsDialog(self)
         if dialog.exec():
-            self._settings = dialog.get_settings()
-            # Update Gemini service with new API settings
-            self._gemini.update_api_key(self._settings.get("gemini_api_key", ""))
-            self._gemini.update_model(self._settings.get("gemini_model", "gemini-2.5-flash"))
+            new_settings = dialog.get_settings()
+            self._settings = new_settings
 
-            self._statusbar.showMessage("Settings saved")
+            # Switch active provider
+            self._active_provider = new_settings.get(
+                "active_provider", "gemini"
+            )
+
+            # Update the model on the active service
+            if self._active_provider == "groq":
+                model = new_settings.get(
+                    "groq_model",
+                    "meta-llama/llama-4-scout-17b-16e-instruct",
+                )
+                self._groq.update_model(model)
+            else:
+                model = new_settings.get(
+                    "gemini_model", "gemini-2.5-flash"
+                )
+                self._gemini.update_model(model)
+
+            provider_label = (
+                "Groq" if self._active_provider == "groq" else "Gemini"
+            )
+            self._statusbar.showMessage(
+                f"Settings saved — provider: {provider_label}, model: {model}"
+            )
 
     # ── Helpers ────────────────────────────────────────────────
 

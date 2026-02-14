@@ -147,6 +147,7 @@ class ImageService:
 
                 cropped = src_img.crop(crop_box)
                 cropped = self._auto_trim(cropped, margin=4)
+                cropped = self._clean_to_bw(cropped)
                 filename = f"{question.id}_opt_{opt.label}.png"
                 out_path = self._output_dir / filename
                 cropped.save(out_path, "PNG")
@@ -203,6 +204,9 @@ class ImageService:
         # Auto-trim whitespace borders for a cleaner result
         cropped = self._auto_trim(cropped, margin=6)
 
+        # Clean to black & white (remove background noise and colours)
+        cropped = self._clean_to_bw(cropped)
+
         out_path = self._output_dir / filename
         cropped.save(out_path, "PNG")
         return out_path
@@ -245,6 +249,35 @@ class ImageService:
             cmax = min(w - 1, cmax + margin)
 
             return img.crop((cmin, rmin, cmax + 1, rmax + 1))
+        except Exception:
+            return img  # Never crash — return original on error
+
+    @staticmethod
+    def _clean_to_bw(img: Image.Image, threshold: int = 180) -> Image.Image:
+        """Convert an image to clean black & white.
+
+        Removes background noise, watermarks, and coloured artefacts while
+        preserving black text, lines, and diagrams.
+
+        Process:
+          1. Convert to grayscale
+          2. Apply threshold — pixels darker than *threshold* become black,
+             everything else becomes white
+          3. Convert back to RGB so it displays normally everywhere
+
+        Args:
+            img: The PIL Image to clean.
+            threshold: Grayscale cutoff (0-255). Pixels below this are kept
+                       as black; above become white.  Default 180 works well
+                       for scanned exam papers.
+
+        Returns:
+            Cleaned black & white image (RGB mode).
+        """
+        try:
+            gray = img.convert("L")
+            bw = gray.point(lambda x: 0 if x < threshold else 255, "1")
+            return bw.convert("RGB")
         except Exception:
             return img  # Never crash — return original on error
 

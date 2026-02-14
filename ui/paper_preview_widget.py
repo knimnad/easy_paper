@@ -14,14 +14,14 @@ import logging
 import math
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QSizeF
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextBrowser,
     QComboBox, QSpinBox, QLineEdit, QPushButton, QFrame,
 )
 
-from models.question import Question, OptionType
+from models.question import Question, OptionType, FigureLayout
 from ui.preview_widget import format_latex_in_text, format_question_text, set_math_font
 
 logger = logging.getLogger(__name__)
@@ -200,45 +200,96 @@ class PaperPreviewWidget(QWidget):
         html_parts.append('</div>')
         self._browser.setHtml('\n'.join(html_parts))
 
+        # Set A4 page size on the document so the browser shows
+        # visual page breaks when content exceeds one page.
+        # A4 = 210 × 297 mm.  We use the browser width as the
+        # effective page width and compute page height proportionally.
+        doc = self._browser.document()
+        browser_w = self._browser.viewport().width()
+        if browser_w > 0:
+            # A4 aspect ratio: 297/210 ≈ 1.414
+            page_h = browser_w * 1.414
+            doc.setPageSize(QSizeF(browser_w, page_h))
+
     def _build_question_html(self, q: Question, font: str, size: int) -> str:
         parts = []
 
-        # Question number and text (table layout for hanging indent)
         num = q.number if q.number > 0 else "?"
         q_text = format_question_text(q.text)
-        parts.append(
-            f'<table width="100%" cellpadding="0" cellspacing="0"'
-            f' style="margin-bottom: 2px; margin-top: 14px;">'
-            f'<tr>'
-            f'<td width="1%" style="vertical-align: top; white-space: nowrap; '
-            f'font-size: {size}pt; padding-right: 6px; '
-            f'font-family: \'{font}\', serif;">'
-            f'<b>{num}.</b></td>'
-            f'<td width="99%" style="font-size: {size}pt; text-align: justify; '
-            f'font-family: \'{font}\', serif;">'
-            f'{q_text}</td>'
-            f'</tr></table>'
-        )
-
-        # Figures (use per-question width)
         fig_w = q.figure_width
+        layout = q.figure_layout
+
+        # Collect figure HTML snippets
+        fig_html_list = []
         for fig in q.figures:
             if fig.image_path and fig.image_path.exists():
                 file_url = "file:///" + str(fig.image_path).replace("\\", "/")
-                parts.append(
-                    f'<p style="text-align: center; margin: 10px 0;">'
-                    f'<img src="{file_url}" width="{fig_w}" /></p>'
-                )
+                fig_piece = f'<img src="{file_url}" width="{fig_w}" />'
                 if fig.caption:
-                    parts.append(
-                        f'<p style="text-align: center; font-style: italic; '
-                        f'font-size: {max(size - 2, 8)}pt; color: #555; margin-top: 2px;">'
-                        f'{html_mod.escape(fig.caption)}</p>'
+                    cap = html_mod.escape(fig.caption)
+                    fig_piece += (
+                        f'<br/><span style="font-style: italic; '
+                        f'font-size: {max(size - 2, 8)}pt; color: #555;">'
+                        f'{cap}</span>'
                     )
+                fig_html_list.append(fig_piece)
 
-        # Options (use per-question column count and image height)
-        if q.options:
-            parts.append(self._render_options(q.options, q.option_columns, font, size, q.option_image_height))
+        has_figs = len(fig_html_list) > 0
+
+        if layout == FigureLayout.SIDE and has_figs:
+            # ── Side layout: text + options on left, figure(s) on right ─
+            # Options go INSIDE the left cell so they sit directly
+            # below the question text, filling the space beside the figure.
+            figs_combined = "<br/>".join(fig_html_list)
+            opts_html = ""
+            if q.options:
+                opts_html = self._render_options(
+                    q.options, q.option_columns, font, size,
+                    q.option_image_height,
+                )
+            parts.append(
+                f'<table width="100%" cellpadding="0" cellspacing="0"'
+                f' style="margin-bottom: 2px; margin-top: 14px;">'
+                f'<tr>'
+                f'<td width="1%" style="vertical-align: top; white-space: nowrap; '
+                f'font-size: {size}pt; padding-right: 6px; '
+                f'font-family: \'{font}\', serif;">'
+                f'<b>{num}.</b></td>'
+                # Question text + options stacked on the left
+                f'<td style="font-size: {size}pt; text-align: justify; '
+                f'vertical-align: top; padding-right: 10px; '
+                f'font-family: \'{font}\', serif;">'
+                f'{q_text}'
+                f'{opts_html}'
+                f'</td>'
+                f'<td width="{fig_w + 20}px" style="vertical-align: top; '
+                f'text-align: center;">'
+                f'{figs_combined}</td>'
+                f'</tr></table>'
+            )
+        else:
+            # ── Center layout (default): text above, figure below ─
+            parts.append(
+                f'<table width="100%" cellpadding="0" cellspacing="0"'
+                f' style="margin-bottom: 2px; margin-top: 14px;">'
+                f'<tr>'
+                f'<td width="1%" style="vertical-align: top; white-space: nowrap; '
+                f'font-size: {size}pt; padding-right: 6px; '
+                f'font-family: \'{font}\', serif;">'
+                f'<b>{num}.</b></td>'
+                f'<td width="99%" style="font-size: {size}pt; text-align: justify; '
+                f'font-family: \'{font}\', serif;">'
+                f'{q_text}</td>'
+                f'</tr></table>'
+            )
+            for fh in fig_html_list:
+                parts.append(
+                    f'<p style="text-align: center; margin: 10px 0;">{fh}</p>'
+                )
+
+            # Options (center layout — outside the question table)
+            if q.options:
+                parts.append(self._render_options(q.options, q.option_columns, font, size, q.option_image_height))
 
         return '\n'.join(parts)
 
