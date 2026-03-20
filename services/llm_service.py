@@ -29,17 +29,11 @@ logger = logging.getLogger(__name__)
 
 EXTRACTION_PROMPT = r"""You are an expert exam paper digitizer. Analyze the provided image of an exam question and extract its contents into structured JSON.
 
-**Coordinate System:**
-- All bounding boxes use normalized coordinates on a 0–1000 scale.
-- Format: [ymin, xmin, ymax, xmax]
-- ymin=0 is the TOP of the image, ymax=1000 is the BOTTOM.
-- xmin=0 is the LEFT edge, xmax=1000 is the RIGHT edge.
-
 **Rules:**
-1. Extract the full question text. Preserve any mathematical expressions as inline LaTeX wrapped in dollar signs (e.g. `$\int_0^1 x^2 dx$`).
-   **IMPORTANT:** Do NOT include the original question number from the image (e.g. "18.", "01.", "1.") in the question text. Strip any leading question number. The system assigns its own numbers.
+1. Extract the full question text. Preserve mathematical expressions as inline LaTeX wrapped in dollar signs (e.g. `$\int_0^1 x^2 dx$`).
+   - Do NOT include the original question number from the image (e.g. "18.", "01.", "1.") in `question_text`.
 
-   **STRUCTURE PRESERVATION — CRITICAL:**
+   **Structure preservation (critical):**
    Many exam questions have multi-part structure. You MUST preserve this structure using newline characters (`\n`) in the `question_text` string:
    - If the question has a context paragraph followed by sub-statements labeled (A), (B), (C) etc., put EACH sub-statement on its OWN line:
      `"Context paragraph text...\n(A) First statement...\n(B) Second statement...\n(C) Third statement...\nWhich of the above statements is/are correct?"`
@@ -49,51 +43,28 @@ EXTRACTION_PROMPT = r"""You are an expert exam paper digitizer. Analyze the prov
    - A follow-up question after sub-statements (e.g. "Which of the above...") should also start on a new line.
    - Do NOT flatten multi-part questions into a single paragraph. The structure matters for readability.
 
-2. Extract all answer options (typically A–E or (1)–(5)). For EACH option:
-   - If it is **text** (possibly with LaTeX): set `"type": "text"`, put content in `"text"`.
-   - If it is **an image/diagram** (circuit, graph, sketch): set `"type": "image"`, leave `"text"` as a brief description.
-   - You do NOT need to provide individual option bounding boxes (we handle that differently).
 
-3. **CRITICAL — Options Section Bounding Box:**
-   If ANY options are images/diagrams, you MUST provide an `"options_section"` object:
-   - `"bbox"`: A SINGLE bounding box [ymin, xmin, ymax, xmax] that covers the ENTIRE options area (all option images together, including their labels like (1), (2), etc.)
-     - Make this box GENEROUS — include some margin on all sides.
-     - It should cover from the first option label to the last diagram edge.
-   - `"grid"`: An array where each element is the number of options in that row.
-     For example: if options are arranged as 3 on top, 2 on bottom → `[3, 2]`
-     If all 5 in a single row → `[5]`
-     If each on its own row → `[1, 1, 1, 1, 1]`
-   If all options are text, omit `"options_section"` or set it to null.
+2. Extract answer options.
+   - If option is text: `"type": "text"` and put content in `"text"`.
+   - Do NOT return option coordinates or `options_section`.
 
-4. **Figures/Diagrams — BOUNDING BOX ACCURACY IS CRITICAL:**
-   Identify ALL embedded figures/diagrams WITHIN the question (NOT the option images).
-   These appear between the question text and the options, or beside the question text.
-   For each figure provide a bounding box `[ymin, xmin, ymax, xmax]` (0–1000 scale).
+3. Figures/diagrams inside the question (not option images):
+   - If figures exist, include one item per figure in `figures`.
+   - Do NOT estimate real figure coordinates.
+   - Use placeholder bbox exactly `[0, 0, 0, 0]` for each figure.
+   - If no figures exist, return `"figures": []`.
 
-   **BOUNDING BOX RULES (figures AND options_section):**
-   - The box MUST cover the COMPLETE visual content — every line, label, arrow, and annotation.
-   - Add **at least 30 units of margin** on ALL sides beyond the visible content edges.
-   - NEVER cut off any part of a diagram. If in doubt, make the box LARGER.
-   - The box should NOT include question text or unrelated content above/below the figure.
-   - For figures that sit beside question text, the box should tightly wrap ONLY the figure.
-   - Double-check: Is every part of the diagram inside the box? Axes labels? Arrows? Legends?
-   If there are no question figures (other than option images), return an empty list.
-
-5. Return ONLY valid JSON — no markdown fences, no extra text.
+4. Return ONLY valid JSON (no markdown fences, no extra text).
 
 **Output JSON schema:**
 {
   "question_text": "string with inline $LaTeX$ if needed",
   "options": [
     {"label": "1", "type": "text", "text": "option text with $LaTeX$"},
-    {"label": "2", "type": "image", "text": "brief description of diagram"}
+    {"label": "2", "type": "image", "text": ""}
   ],
-  "options_section": {
-    "bbox": [ymin, xmin, ymax, xmax],
-    "grid": [3, 2]
-  },
   "figures": [
-    {"bbox": [ymin, xmin, ymax, xmax], "caption": "optional description"}
+    {"bbox": [0, 0, 0, 0], "caption": ""}
   ]
 }
 
@@ -213,6 +184,14 @@ class LLMService(ABC):
         except json.JSONDecodeError:
             pass
 
+        # Strategy 1b: Repair common escape/control issues and retry
+        sanitized_raw = LLMService._sanitize_json_like_text(text)
+        if sanitized_raw != text:
+            try:
+                return json.loads(sanitized_raw)
+            except json.JSONDecodeError:
+                pass
+
         # Strategy 2: Strip markdown code fences
         cleaned = re.sub(r"^```(?:json)?\s*", "", text, flags=re.MULTILINE)
         cleaned = re.sub(r"```\s*$", "", cleaned, flags=re.MULTILINE)
@@ -222,25 +201,33 @@ class LLMService(ABC):
         except json.JSONDecodeError:
             pass
 
+        # Strategy 2b: Retry with sanitized escapes
+        sanitized = LLMService._sanitize_json_like_text(cleaned)
+        if sanitized != cleaned:
+            try:
+                return json.loads(sanitized)
+            except json.JSONDecodeError:
+                pass
+
         # Strategy 3: Extract first {...} block
-        match = re.search(r"\{", cleaned)
+        match = re.search(r"\{", sanitized)
         if match:
             start = match.start()
             depth = 0
-            for i in range(start, len(cleaned)):
-                if cleaned[i] == "{":
+            for i in range(start, len(sanitized)):
+                if sanitized[i] == "{":
                     depth += 1
-                elif cleaned[i] == "}":
+                elif sanitized[i] == "}":
                     depth -= 1
                     if depth == 0:
                         try:
-                            return json.loads(cleaned[start : i + 1])
+                            return json.loads(sanitized[start : i + 1])
                         except json.JSONDecodeError:
                             break
 
         # Strategy 4: Repair truncated JSON
         if match:
-            fragment = cleaned[match.start() :]
+            fragment = sanitized[match.start() :]
             repaired = LLMService._repair_truncated_json(fragment)
             if repaired is not None:
                 logger.warning("Repaired truncated JSON response")
@@ -290,14 +277,21 @@ class LLMService(ABC):
             if candidate and candidate[-1] == ",":
                 candidate = candidate[:-1]
             closed = LLMService._close_json(candidate)
-            try:
-                result = json.loads(closed)
-                if isinstance(result, dict) and (
-                    "question_text" in result or "options" in result
-                ):
-                    return result
-            except json.JSONDecodeError:
-                continue
+            variants = [closed]
+
+            sanitized_closed = LLMService._sanitize_json_like_text(closed)
+            if sanitized_closed != closed:
+                variants.append(sanitized_closed)
+
+            for payload in variants:
+                try:
+                    result = json.loads(payload)
+                    if isinstance(result, dict) and (
+                        "question_text" in result or "options" in result
+                    ):
+                        return result
+                except json.JSONDecodeError:
+                    continue
 
         return None
 
@@ -333,6 +327,70 @@ class LLMService(ABC):
         for opener in reversed(stack):
             result += "]" if opener == "[" else "}"
         return result
+
+    @staticmethod
+    def _sanitize_json_like_text(s: str) -> str:
+        """Sanitize near-JSON text so json.loads can parse common LLM outputs.
+
+        Fixes:
+        - Invalid backslash escapes inside strings (e.g. `\sin` -> `\\sin`)
+        - Raw control chars inside strings (`\n`, `\r`, `\t`) -> escaped forms
+        """
+        if not s:
+            return s
+
+        out: list[str] = []
+        in_string = False
+        i = 0
+        valid_after_backslash = {'"', "\\", "/", "b", "f", "n", "r", "t", "u"}
+
+        while i < len(s):
+            ch = s[i]
+
+            if not in_string:
+                out.append(ch)
+                if ch == '"':
+                    in_string = True
+                i += 1
+                continue
+
+            # Inside JSON string
+            if ch == '"':
+                out.append(ch)
+                in_string = False
+                i += 1
+                continue
+
+            if ch == "\\":
+                nxt = s[i + 1] if i + 1 < len(s) else ""
+                if nxt and nxt in valid_after_backslash:
+                    out.append("\\")
+                    out.append(nxt)
+                    i += 2
+                    continue
+                # Invalid escape (common with LaTeX like \sin, \theta)
+                out.append("\\\\")
+                i += 1
+                continue
+
+            if ch == "\n":
+                out.append("\\n")
+                i += 1
+                continue
+            if ch == "\r":
+                out.append("\\r")
+                i += 1
+                continue
+            if ch == "\t":
+                out.append("\\t")
+                i += 1
+                continue
+
+            out.append(ch)
+            i += 1
+
+        return "".join(out)
+
 
     # ── Question building helpers (shared) ────────────────────────
 

@@ -20,8 +20,11 @@ from PyQt6.QtWidgets import (
     QLabel, QTabWidget, QApplication, QPushButton, QInputDialog,
 )
 
-from config import load_settings, save_settings, APP_NAME, APP_VERSION
-from models.question import Question, FigureLayout
+from config import (
+    load_settings, save_settings, APP_NAME, APP_VERSION, TEMP_DIR,
+    A4_WIDTH_MM, A4_HEIGHT_MM,
+)
+from models.question import Question, FigureLayout, SideOptionPlacement
 from services.llm_service import LLMService
 from services.gemini_service import GeminiService
 from services.groq_service import GroqService
@@ -38,9 +41,9 @@ from ui.styles import MAIN_STYLESHEET
 logger = logging.getLogger(__name__)
 
 
-# ────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Background worker for LLM API calls
-# ────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class _LLMWorkerSignals(QObject):
     """Signals for the LLM background worker."""
@@ -77,9 +80,9 @@ class LLMWorker(QThread):
             self.signals.error.emit(str(exc))
 
 
-# ────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Main Window
-# ────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class MainWindow(QMainWindow):
     """Central application window."""
@@ -93,7 +96,7 @@ class MainWindow(QMainWindow):
         # Load settings
         self._settings = load_settings()
 
-        # LLM Services — both are created once; we switch between them
+        # LLM Services â€” both are created once; we switch between them
         self._gemini = GeminiService(
             api_key=self._settings.get("gemini_api_key", ""),
             model_name=self._settings.get("gemini_model", "gemini-2.5-flash"),
@@ -114,13 +117,16 @@ class MainWindow(QMainWindow):
         # State
         self._questions: dict[str, Question] = {}  # id -> Question
         self._active_worker: Optional[LLMWorker] = None
+        self._active_input_path: Optional[Path] = None
 
-        # Sticky defaults — last-used per-question settings become
+        # Sticky defaults â€” last-used per-question settings become
         # defaults for the next generated question.
         self._default_option_columns: int = 2
         self._default_figure_layout: FigureLayout = FigureLayout.CENTER
         self._default_figure_width: int = 350
         self._default_option_image_height: int = 60
+        self._default_option_equation_scale: int = 100
+        self._default_side_option_placement: SideOptionPlacement = SideOptionPlacement.UNDER_BOTH
 
         # Build UI
         self._setup_toolbar()
@@ -137,7 +143,7 @@ class MainWindow(QMainWindow):
         self._preview.set_font(_init_font)
         self._preview.set_font_size(_init_size)
 
-    # ── Active LLM service ────────────────────────────────────
+    # â”€â”€ Active LLM service â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     @property
     def _llm_service(self) -> LLMService:
@@ -146,7 +152,7 @@ class MainWindow(QMainWindow):
             return self._groq
         return self._gemini
 
-    # ── Service factory ────────────────────────────────────────
+    # â”€â”€ Service factory â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _create_docx_service(self) -> DocxService:
         return DocxService(
@@ -155,7 +161,7 @@ class MainWindow(QMainWindow):
             max_image_width_inches=self._settings.get("max_image_width_inches", 2.8),
         )
 
-    # ── Toolbar ────────────────────────────────────────────────
+    # â”€â”€ Toolbar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _setup_toolbar(self) -> None:
         toolbar = QToolBar("Main Toolbar")
@@ -189,7 +195,7 @@ class MainWindow(QMainWindow):
         self._act_settings.triggered.connect(self._on_open_settings)
         toolbar.addAction(self._act_settings)
 
-    # ── Central Widget ─────────────────────────────────────────
+    # â”€â”€ Central Widget â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _setup_central_widget(self) -> None:
         central = QWidget()
@@ -198,7 +204,7 @@ class MainWindow(QMainWindow):
         main_layout.setContentsMargins(8, 8, 8, 8)
         main_layout.setSpacing(8)
 
-        # ── Left panel: Question list + drop zone ──────────────
+        # â”€â”€ Left panel: Question list + drop zone â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         left_panel = QWidget()
         left_layout = QVBoxLayout(left_panel)
         left_layout.setContentsMargins(0, 0, 0, 0)
@@ -225,7 +231,7 @@ class MainWindow(QMainWindow):
         self._question_list.delete_requested.connect(self._on_question_delete)
         left_layout.addWidget(self._question_list, stretch=1)
 
-        # ── Right panel: Editor + Preview + Paper tabs ─────────
+        # â”€â”€ Right panel: Editor + Preview + Paper tabs â”€â”€â”€â”€â”€â”€â”€â”€â”€
         right_panel = QWidget()
         right_layout = QVBoxLayout(right_panel)
         right_layout.setContentsMargins(0, 0, 0, 0)
@@ -254,7 +260,7 @@ class MainWindow(QMainWindow):
 
         right_layout.addWidget(self._tabs)
 
-        # ── Splitter ───────────────────────────────────────────
+        # â”€â”€ Splitter â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(left_panel)
         splitter.addWidget(right_panel)
@@ -264,14 +270,14 @@ class MainWindow(QMainWindow):
 
         main_layout.addWidget(splitter)
 
-    # ── Status Bar ─────────────────────────────────────────────
+    # â”€â”€ Status Bar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _setup_statusbar(self) -> None:
         self._statusbar = QStatusBar()
         self.setStatusBar(self._statusbar)
-        self._statusbar.showMessage("Ready — drop an image to get started")
+        self._statusbar.showMessage("Ready â€” drop an image to get started")
 
-    # ── Slot: Image dropped ────────────────────────────────────
+    # â”€â”€ Slot: Image dropped â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _on_image_dropped(self, file_path: str) -> None:
         """Handle a new image being uploaded via drop zone."""
@@ -301,16 +307,18 @@ class MainWindow(QMainWindow):
             return
 
         # Start background worker with the active LLM service
+        self._active_input_path = path
         self._set_processing(True, f"Processing {path.name} via {provider_label}...")
         self._active_worker = LLMWorker(self._llm_service, self._image_svc, path)
         self._active_worker.signals.finished.connect(self._on_extraction_done)
         self._active_worker.signals.error.connect(self._on_extraction_error)
         self._active_worker.start()
 
-    # ── Slot: Extraction complete ──────────────────────────────
+    # â”€â”€ Slot: Extraction complete â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _on_extraction_done(self, question: Question) -> None:
         """Handle successful question extraction."""
+        self._cleanup_temp_scan(question.source_image_path)
         self._set_processing(False)
         question.number = self._question_list.count() + 1
 
@@ -319,6 +327,8 @@ class MainWindow(QMainWindow):
         question.figure_layout = self._default_figure_layout
         question.figure_width = self._default_figure_width
         question.option_image_height = self._default_option_image_height
+        question.option_equation_scale = self._default_option_equation_scale
+        question.side_option_placement = self._default_side_option_placement
 
         # Store and display
         self._questions[question.id] = question
@@ -328,13 +338,15 @@ class MainWindow(QMainWindow):
         self._tabs.setCurrentIndex(0)  # Show editor
 
         self._statusbar.showMessage(
-            f"Extracted Q{question.number} — {len(question.options)} options, "
+            f"Extracted Q{question.number} â€” {len(question.options)} options, "
             f"{len(question.figures)} figure(s)"
         )
         self._drop_zone.reset()
+        self._active_input_path = None
 
     def _on_extraction_error(self, error_msg: str) -> None:
         """Handle extraction failure."""
+        self._cleanup_temp_scan(self._active_input_path)
         self._set_processing(False)
         self._statusbar.showMessage("Extraction failed")
         QMessageBox.critical(
@@ -342,8 +354,9 @@ class MainWindow(QMainWindow):
             "Extraction Error",
             f"Failed to extract question:\n\n{error_msg}",
         )
+        self._active_input_path = None
 
-    # ── Slot: Question list selection ──────────────────────────
+    # â”€â”€ Slot: Question list selection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _on_question_selected(self, question_id: str) -> None:
         """Load a question into the editor and preview when selected."""
@@ -383,23 +396,27 @@ class MainWindow(QMainWindow):
         self._default_figure_layout = question.figure_layout
         self._default_figure_width = question.figure_width
         self._default_option_image_height = question.option_image_height
+        self._default_option_equation_scale = getattr(question, "option_equation_scale", 100)
+        self._default_side_option_placement = getattr(
+            question, "side_option_placement", SideOptionPlacement.UNDER_BOTH
+        )
 
-    # ── Slot: Tab changed ──────────────────────────────────────
+    # â”€â”€ Slot: Tab changed â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _on_tab_changed(self, index: int) -> None:
         """Sync font settings and refresh content when switching tabs."""
         if index == 1:
-            # Switching to Preview → pick up Paper tab's font settings
+            # Switching to Preview â†’ pick up Paper tab's font settings
             self._preview.set_font(self._paper_preview.get_font_name())
             self._preview.set_font_size(self._paper_preview.get_font_size())
         elif index == 2:
-            # Switching to Paper → pick up Preview tab's font settings
+            # Switching to Paper â†’ pick up Preview tab's font settings
             self._paper_preview.set_font(self._preview.get_font_name())
             self._paper_preview.set_font_size(self._preview.get_font_size())
             ordered = self._question_list.get_ordered_questions()
             self._paper_preview.set_questions(ordered)
 
-    # ── Slot: Export DOCX ──────────────────────────────────────
+    # â”€â”€ Slot: Export DOCX â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _on_export_docx(self) -> None:
         """Generate and save the DOCX file."""
@@ -462,7 +479,7 @@ class MainWindow(QMainWindow):
                 f"Failed to generate DOCX:\n\n{exc}",
             )
 
-    # ── Slot: Export PDF ───────────────────────────────────────
+    # â”€â”€ Slot: Export PDF â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _on_export_pdf(self) -> None:
         """Generate and save a PDF that matches the Paper tab preview exactly."""
@@ -487,14 +504,13 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            import math as _math
+            import re
             from PyQt6.QtPrintSupport import QPrinter
-            from PyQt6.QtCore import QMarginsF, QRectF, QUrl
+            from PyQt6.QtCore import QMarginsF, QRectF, QUrl, QSizeF
             from PyQt6.QtGui import (
                 QPageSize, QPageLayout, QPainter, QPixmap,
                 QTextDocument,
             )
-            from models.question import OptionType
 
             printer = QPrinter(QPrinter.PrinterMode.HighResolution)
             printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
@@ -504,72 +520,76 @@ class MainWindow(QMainWindow):
             page_layout = QPageLayout(
                 QPageSize(QPageSize.PageSizeId.A4),
                 QPageLayout.Orientation.Portrait,
-                QMarginsF(15, 15, 15, 15),  # mm
+                QMarginsF(0, 0, 0, 0),  # Margins are embedded in preview HTML
             )
             printer.setPageLayout(page_layout)
+            printer.setFullPage(True)
 
-            # ── Build a print document that matches the preview exactly ──
             browser = self._paper_preview.get_browser()
             source_doc = browser.document()
-            source_width = browser.viewport().width()
+            source_page_size = self._paper_preview.get_render_page_size()
+            page_html_list = self._paper_preview.get_rendered_pages_html()
+
+            if not page_html_list:
+                page_html_list = [source_doc.toHtml()]
+
+            source_width = source_page_size.width()
+            if source_width <= 0:
+                source_width = browser.viewport().width()
             if source_width <= 0:
                 source_width = 800  # fallback
 
-            # Clone the browser document to preserve layout and cached resources
-            print_doc = source_doc.clone()
+            source_page_h = source_page_size.height()
+            if source_page_h <= 0:
+                source_page_h = source_width * (A4_HEIGHT_MM / A4_WIDTH_MM)
 
-            # Pre-load all image resources into the clone so they render in PDF
-            for q in questions:
-                for fig in q.figures:
-                    if fig.image_path and fig.image_path.exists():
-                        url_str = "file:///" + str(fig.image_path).replace("\\", "/")
-                        img = QPixmap(str(fig.image_path))
-                        if not img.isNull():
-                            print_doc.addResource(
-                                QTextDocument.ResourceType.ImageResource,
-                                QUrl(url_str), img,
-                            )
-                for opt in q.options:
-                    if opt.option_type == OptionType.IMAGE and opt.image_path and opt.image_path.exists():
-                        url_str = "file:///" + str(opt.image_path).replace("\\", "/")
-                        img = QPixmap(str(opt.image_path))
-                        if not img.isNull():
-                            print_doc.addResource(
-                                QTextDocument.ResourceType.ImageResource,
-                                QUrl(url_str), img,
-                            )
+            # Gather image URLs used by rendered pages so each page document can resolve resources.
+            img_src_re = re.compile(r'<img[^>]+src=["\']([^"\']+)["\']', re.IGNORECASE)
+            image_sources: set[str] = set()
+            for page_html in page_html_list:
+                for src in img_src_re.findall(page_html):
+                    src = (src or '').strip()
+                    if src:
+                        image_sources.add(src)
 
-            # Set the same text width as the browser viewport so the layout
-            # (tables, columns, image sizes) matches the preview exactly
-            print_doc.setTextWidth(source_width)
+            resource_cache: dict[str, object] = {}
+            for src in image_sources:
+                qurl = QUrl(src)
+                local_path = qurl.toLocalFile()
+                if local_path:
+                    pix = QPixmap(local_path)
+                    if not pix.isNull():
+                        resource_cache[src] = pix
+                        continue
+                resource = source_doc.resource(QTextDocument.ResourceType.ImageResource, qurl)
+                if resource is not None:
+                    resource_cache[src] = resource
 
-            # ── Render to PDF using QPainter with uniform scaling ────────
             page_rect = printer.pageRect(QPrinter.Unit.DevicePixel)
-
-            # Scale factor: map browser width → printer page width
-            scale = page_rect.width() / source_width
-            # Page height in source (browser) coordinates
-            page_h_src = page_rect.height() / scale
-            # Total document height in source coordinates
-            doc_height = print_doc.size().height()
-            num_pages = max(1, _math.ceil(doc_height / page_h_src))
+            scale = page_rect.width() / source_width if source_width > 0 else 1.0
 
             painter = QPainter()
             if not painter.begin(printer):
                 raise RuntimeError("Failed to initialise PDF painter")
 
-            for page_idx in range(num_pages):
+            for page_idx, page_html in enumerate(page_html_list):
                 if page_idx > 0:
                     printer.newPage()
 
+                page_doc = QTextDocument()
+                page_doc.setDefaultFont(source_doc.defaultFont())
+                for src, resource in resource_cache.items():
+                    page_doc.addResource(
+                        QTextDocument.ResourceType.ImageResource,
+                        QUrl(src),
+                        resource,
+                    )
+                page_doc.setHtml(page_html)
+                page_doc.setPageSize(QSizeF(source_width, source_page_h))
+
                 painter.save()
                 painter.scale(scale, scale)
-                painter.translate(0, -page_idx * page_h_src)
-
-                # Clip to the current page area (in document coordinates)
-                clip = QRectF(0, page_idx * page_h_src, source_width, page_h_src)
-                print_doc.drawContents(painter, clip)
-
+                page_doc.drawContents(painter, QRectF(0, 0, source_width, source_page_h))
                 painter.restore()
 
             painter.end()
@@ -588,7 +608,7 @@ class MainWindow(QMainWindow):
                 f"Failed to generate PDF:\n\n{exc}",
             )
 
-    # ── Slot: New Paper ────────────────────────────────────────
+    # â”€â”€ Slot: New Paper â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _on_new_paper(self) -> None:
         """Clear all questions and start fresh."""
@@ -608,9 +628,9 @@ class MainWindow(QMainWindow):
         self._preview.clear()
         self._paper_preview.set_questions([])
         self._drop_zone.reset()
-        self._statusbar.showMessage("Ready — drop an image to get started")
+        self._statusbar.showMessage("Ready â€” drop an image to get started")
 
-    # ── Slot: Settings ─────────────────────────────────────────
+    # â”€â”€ Slot: Settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _on_open_settings(self) -> None:
         """Open the settings dialog."""
@@ -641,10 +661,10 @@ class MainWindow(QMainWindow):
                 "Groq" if self._active_provider == "groq" else "Gemini"
             )
             self._statusbar.showMessage(
-                f"Settings saved — provider: {provider_label}, model: {model}"
+                f"Settings saved â€” provider: {provider_label}, model: {model}"
             )
 
-    # ── Helpers ────────────────────────────────────────────────
+    # â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _set_processing(self, active: bool, message: str = "") -> None:
         """Show/hide processing indicators."""
@@ -654,3 +674,21 @@ class MainWindow(QMainWindow):
         self._drop_zone.setEnabled(not active)
         if active:
             self._statusbar.showMessage(message)
+
+    def _cleanup_temp_scan(self, path: Optional[Path]) -> None:
+        """Delete only app-generated temp scan files (never user originals)."""
+        if path is None:
+            return
+        try:
+            resolved = path.resolve()
+            if (resolved.parent == TEMP_DIR.resolve()
+                    and resolved.name.startswith("scan_")
+                    and resolved.suffix.lower() in {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif", ".webp"}):
+                resolved.unlink(missing_ok=True)
+        except Exception:
+            # Cleanup should never break user flow.
+            pass
+
+
+
+

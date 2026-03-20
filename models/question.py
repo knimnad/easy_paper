@@ -26,6 +26,12 @@ class FigureLayout(Enum):
     SIDE = "side"           # Figure floated to the right of question text
 
 
+class SideOptionPlacement(Enum):
+    """Where options appear when figure layout is SIDE."""
+    UNDER_BOTH = "under_both"
+    UNDER_QUESTION = "under_question"
+
+
 @dataclass
 class BoundingBox:
     """
@@ -137,6 +143,8 @@ class Question:
         figure_layout: How figures are positioned (CENTER or SIDE).
         figure_width: Display width for figure images (pixels).
         option_image_height: Display height for image-type options (pixels).
+        option_equation_scale: Scale for equation images in options (percent).
+        side_option_placement: Placement of options for SIDE figure layout.
         source_image_path: Path to the original uploaded image.
         raw_json: The raw JSON response from Gemini for debugging.
     """
@@ -149,6 +157,8 @@ class Question:
     figure_layout: FigureLayout = FigureLayout.CENTER
     figure_width: int = 350
     option_image_height: int = 60
+    option_equation_scale: int = 100
+    side_option_placement: SideOptionPlacement = SideOptionPlacement.UNDER_BOTH
     source_image_path: Optional[Path] = None
     raw_json: Optional[dict] = None
 
@@ -185,4 +195,5 @@ class Question:
                 }
                 for f in self.figures
             ],
+            "side_option_placement": self.side_option_placement.value,
         }

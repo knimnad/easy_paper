@@ -22,25 +22,26 @@ from docx.enum.section import WD_ORIENT
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 
+from config import A4_WIDTH_MM, A4_HEIGHT_MM, PAGE_MARGIN_MM
 from models.question import Question, OptionItem, OptionType
 
 logger = logging.getLogger(__name__)
 
-# ────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Constants for layout
-# ────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 DEFAULT_FONT = "Times New Roman"
 DEFAULT_FONT_SIZE = Pt(11)
 OPTION_FONT_SIZE = Pt(10.5)
-HEADING_FONT_SIZE = Pt(14)
+HEADING_FONT_SIZE = Pt(12)
 MAX_IMAGE_WIDTH = Inches(2.5)  # Max width for option/figure images
 FIGURE_MAX_WIDTH = Inches(4.0)  # Wider allowance for question figures
-PAGE_MARGIN = Cm(1.5)
+PAGE_MARGIN = Cm(PAGE_MARGIN_MM / 10.0)
 
-# ────────────────────────────────────────────────────────────────────
-# LaTeX → plain-text/unicode conversion for DOCX
-# ────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# LaTeX â†’ plain-text/unicode conversion for DOCX
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 _GREEK_UNICODE = {
     r"\alpha": "\u03B1", r"\beta": "\u03B2", r"\gamma": "\u03B3",
@@ -97,7 +98,7 @@ def latex_to_unicode(latex: str) -> str:
         repl = _GREEK_UNICODE.get(cmd, _SYMBOL_UNICODE.get(cmd, ""))
         s = s.replace(cmd, repl)
 
-    # Handle \frac{a}{b} → a/b
+    # Handle \frac{a}{b} â†’ a/b
     s = _convert_frac_unicode(s)
 
     # Handle subscripts: _{...} or _x
@@ -176,7 +177,7 @@ class DocxService:
         self._fig_max_width = Inches(min(max_image_width_inches * 1.6, 5.0))
         self._page_content_width_dxa = 0  # set during _setup_document
 
-    # ── Public API ─────────────────────────────────────────────────
+    # â”€â”€ Public API â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def generate(
         self,
@@ -197,23 +198,26 @@ class DocxService:
         logger.info("DOCX saved to %s", output_path)
         return output_path
 
-    # ── Document setup ─────────────────────────────────────────────
+    # â”€â”€ Document setup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _setup_document(self, doc: Document) -> None:
         for section in doc.sections:
-            section.page_width = Cm(21.0)
-            section.page_height = Cm(29.7)
+            section.page_width = Cm(A4_WIDTH_MM / 10.0)
+            section.page_height = Cm(A4_HEIGHT_MM / 10.0)
             section.orientation = WD_ORIENT.PORTRAIT
             section.top_margin = PAGE_MARGIN
             section.bottom_margin = PAGE_MARGIN
-            section.left_margin = Cm(2.0)
-            section.right_margin = Cm(2.0)
+            section.left_margin = PAGE_MARGIN
+            section.right_margin = PAGE_MARGIN
+            self._add_page_border(section)
 
-            # Calculate content width in DXA (twentieths of a point)
-            self._page_content_width_dxa = int(
-                (section.page_width - section.left_margin - section.right_margin).emu
-                * 20 / 914400
-            )
+            # Calculate content width in DXA (twentieths of a point).
+            # In some python-docx versions, subtracting Length objects yields plain int.
+            page_width_emu = int(getattr(section.page_width, "emu", section.page_width))
+            left_margin_emu = int(getattr(section.left_margin, "emu", section.left_margin))
+            right_margin_emu = int(getattr(section.right_margin, "emu", section.right_margin))
+            content_width_emu = max(0, page_width_emu - left_margin_emu - right_margin_emu)
+            self._page_content_width_dxa = int(content_width_emu * 20 / 914400)
 
         style = doc.styles["Normal"]
         font = style.font
@@ -232,15 +236,17 @@ class DocxService:
         rFonts.set(qn("w:hAnsi"), self._font_name)
 
         pf = style.paragraph_format
-        pf.space_before = Pt(2)
-        pf.space_after = Pt(2)
-        pf.line_spacing = 1.15
+        pf.space_before = Pt(0)
+        pf.space_after = Pt(0)
+        pf.line_spacing = 1.05
 
         self._add_compat_mode(doc)
 
     def _add_header(self, doc: Document, title: str, subtitle: str) -> None:
         heading = doc.add_heading(title, level=1)
         heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        heading.paragraph_format.space_before = Pt(0)
+        heading.paragraph_format.space_after = Pt(6)
         for run in heading.runs:
             run.font.name = self._font_name
             run.font.size = HEADING_FONT_SIZE
@@ -253,13 +259,37 @@ class DocxService:
             run_sub.font.size = Pt(11)
             run_sub.font.name = self._font_name
 
-        doc.add_paragraph("\u2500" * 70).alignment = WD_ALIGN_PARAGRAPH.CENTER
+        rule = doc.add_paragraph("\u2500" * 60)
+        rule.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        rule.paragraph_format.space_before = Pt(0)
+        rule.paragraph_format.space_after = Pt(6)
 
-    # ── Question rendering ─────────────────────────────────────────
+    # â”€â”€ Question rendering â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _add_question(self, doc: Document, question: Question, num: int) -> None:
-        q_para = doc.add_paragraph()
-        q_para.paragraph_format.space_before = Pt(8)
+        """Render one full question block and keep it together on a page when possible."""
+        block_table = doc.add_table(rows=1, cols=1)
+        block_table.alignment = WD_TABLE_ALIGNMENT.LEFT
+        self._remove_table_borders(block_table)
+
+        # Fix table width to printable content width.
+        tbl = block_table._tbl
+        tblPr = tbl.tblPr if tbl.tblPr is not None else tbl.makeelement(qn("w:tblPr"), {})
+        tblW = OxmlElement("w:tblW")
+        tblW.set(qn("w:w"), str(self._page_content_width_dxa))
+        tblW.set(qn("w:type"), "dxa")
+        tblPr.append(tblW)
+
+        # Keep the full question row on the same page when it fits.
+        self._set_row_cant_split(block_table.rows[0])
+
+        cell = block_table.cell(0, 0)
+        q_para = cell.paragraphs[0] if cell.paragraphs else cell.add_paragraph()
+        q_para.paragraph_format.space_before = Pt(4)
+        q_para.paragraph_format.space_after = Pt(0)
+        q_para.paragraph_format.line_spacing = 1.05
+        q_para.paragraph_format.keep_together = True
+        q_para.paragraph_format.keep_with_next = True
         self._add_text_with_latex(q_para, f"{num}. {question.text}")
 
         # Figures
@@ -267,13 +297,21 @@ class DocxService:
         fig_width = Inches(min(fig_width_inches, 5.0))
         for fig in question.figures:
             if fig.image_path and fig.image_path.exists():
-                fig_para = doc.add_paragraph()
+                fig_para = cell.add_paragraph()
                 fig_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                fig_para.paragraph_format.space_before = Pt(2)
+                fig_para.paragraph_format.space_after = Pt(2)
+                fig_para.paragraph_format.keep_together = True
+                fig_para.paragraph_format.keep_with_next = bool(fig.caption)
                 run = fig_para.add_run()
                 run.add_picture(str(fig.image_path), width=fig_width)
                 if fig.caption:
-                    cap_para = doc.add_paragraph()
+                    cap_para = cell.add_paragraph()
                     cap_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    cap_para.paragraph_format.space_before = Pt(0)
+                    cap_para.paragraph_format.space_after = Pt(2)
+                    cap_para.paragraph_format.keep_together = True
+                    cap_para.paragraph_format.keep_with_next = bool(question.options)
                     cap_run = cap_para.add_run(fig.caption)
                     cap_run.italic = True
                     cap_run.font.size = Pt(9)
@@ -281,17 +319,17 @@ class DocxService:
         # Options (use per-question column count)
         if question.options:
             opt_img_width = Inches(question.option_image_height / 96.0 * 1.5)
-            self._add_options_grid(doc, question.options, question.option_columns, opt_img_width)
+            self._add_options_grid(cell, question.options, question.option_columns, opt_img_width)
 
     def _add_options_grid(
-        self, doc: Document, options: list[OptionItem],
+        self, container, options: list[OptionItem],
         cols: int = 2, opt_img_width: Inches = None,
     ) -> None:
         n = len(options)
         cols = min(cols, n)
         rows = math.ceil(n / cols)
 
-        table = doc.add_table(rows=rows, cols=cols)
+        table = container.add_table(rows=rows, cols=cols)
         table.alignment = WD_TABLE_ALIGNMENT.LEFT
 
         # Set explicit table width
@@ -308,6 +346,7 @@ class DocxService:
         self._remove_table_borders(table)
 
         for row_i in range(rows):
+            self._set_row_cant_split(table.rows[row_i])
             for col_i in range(cols):
                 opt_idx = row_i * cols + col_i
                 cell = table.cell(row_i, col_i)
@@ -321,19 +360,26 @@ class DocxService:
 
                 if opt_idx < n:
                     p = cell.paragraphs[0] if cell.paragraphs else cell.add_paragraph()
-                    p.paragraph_format.space_before = Pt(2)
-                    p.paragraph_format.space_after = Pt(2)
+                    p.paragraph_format.space_before = Pt(0)
+                    p.paragraph_format.space_after = Pt(0)
+                    p.paragraph_format.line_spacing = 1.0
+                    p.paragraph_format.keep_together = True
+                    p.paragraph_format.keep_with_next = False
                     self._add_option_content(p, options[opt_idx], opt_idx + 1, opt_img_width)
 
     def _add_option_content(self, p, option: OptionItem, num: int, opt_img_width=None) -> None:
+        label_size = Pt(max(1, self._option_font_size.pt - 1))
         if option.option_type == OptionType.TEXT:
-            self._add_text_with_latex(
-                p, f"({num})  {option.text}", self._option_font_size
-            )
+            label_run = p.add_run(f"({num})  ")
+            label_run.font.size = label_size
+            label_run.font.name = self._font_name
+            label_run.bold = False
+            self._add_text_with_latex(p, option.text, self._option_font_size)
         elif option.option_type == OptionType.IMAGE and option.image_path:
             label_run = p.add_run(f"({num})  ")
-            label_run.font.size = self._option_font_size
+            label_run.font.size = label_size
             label_run.font.name = self._font_name
+            label_run.bold = False
             if option.image_path.exists():
                 img_run = p.add_run()
                 width = opt_img_width or self._max_img_width
@@ -342,11 +388,13 @@ class DocxService:
                 err_run = p.add_run("[Image not found]")
                 err_run.font.color.rgb = RGBColor(200, 0, 0)
         else:
-            self._add_text_with_latex(
-                p, f"({num})  {option.text}", self._option_font_size
-            )
+            label_run = p.add_run(f"({num})  ")
+            label_run.font.size = label_size
+            label_run.font.name = self._font_name
+            label_run.bold = False
+            self._add_text_with_latex(p, option.text, self._option_font_size)
 
-    # ── Text helpers ───────────────────────────────────────────────
+    # â”€â”€ Text helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     def _add_text_with_latex(self, paragraph, text: str, font_size=None) -> None:
         font_size = font_size or self._font_size
@@ -380,6 +428,14 @@ class DocxService:
         tblPr.append(borders)
 
     @staticmethod
+    def _set_row_cant_split(row) -> None:
+        """Prevent Word from splitting this table row across pages."""
+        tr = row._tr
+        trPr = tr.get_or_add_trPr()
+        if trPr.find(qn("w:cantSplit")) is None:
+            trPr.append(OxmlElement("w:cantSplit"))
+
+    @staticmethod
     def _add_compat_mode(doc: Document) -> None:
         """Add Word compatibility settings for better rendering."""
         settings = doc.settings.element
@@ -392,3 +448,28 @@ class DocxService:
         cs.set(qn("w:uri"), "http://schemas.microsoft.com/office/word")
         cs.set(qn("w:val"), "15")
         compat.append(cs)
+
+    @staticmethod
+    def _add_page_border(section) -> None:
+        """Add a thin page border to match printed exam paper styling."""
+        sect_pr = section._sectPr
+        existing = sect_pr.find(qn("w:pgBorders"))
+        if existing is not None:
+            sect_pr.remove(existing)
+
+        borders = OxmlElement("w:pgBorders")
+        borders.set(qn("w:offsetFrom"), "page")
+
+        for edge in ("top", "left", "bottom", "right"):
+            element = OxmlElement(f"w:{edge}")
+            element.set(qn("w:val"), "single")
+            element.set(qn("w:sz"), "6")
+            element.set(qn("w:space"), "10")
+            element.set(qn("w:color"), "666666")
+            borders.append(element)
+
+        sect_pr.append(borders)
+
+
+
+

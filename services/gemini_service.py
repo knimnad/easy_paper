@@ -29,7 +29,7 @@ class GeminiService(LLMService):
         self._client: Optional[genai.Client] = None
         self._configure()
 
-    # ── LLMService interface ──────────────────────────────────────
+    # Ã¢â€â‚¬Ã¢â€â‚¬ LLMService interface Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
     @property
     def provider_name(self) -> str:
@@ -59,6 +59,7 @@ class GeminiService(LLMService):
                 config=types.GenerateContentConfig(
                     temperature=0.1,
                     max_output_tokens=25000,
+                    response_mime_type="application/json",
                 ),
             )
         except Exception as exc:
@@ -75,11 +76,11 @@ class GeminiService(LLMService):
                     getattr(usage, "candidates_token_count", 0) or 0
                 )
         except Exception:
-            pass  # token counts are optional — never crash
+            pass  # token counts are optional Ã¢â‚¬â€ never crash
 
         return response.text.strip(), input_tokens, output_tokens
 
-    # ── Configuration ─────────────────────────────────────────────
+    # Ã¢â€â‚¬Ã¢â€â‚¬ Configuration Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
     def _configure(self) -> None:
         """Configure the Gemini client with the API key."""
@@ -89,11 +90,12 @@ class GeminiService(LLMService):
         self._client = None
         self._client = genai.Client(api_key=self._api_key)
 
-    # ── Error handling ────────────────────────────────────────────
+    # Ã¢â€â‚¬Ã¢â€â‚¬ Error handling Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
     def _handle_api_error(self, exc: Exception) -> None:
         """Translate Gemini SDK exceptions into user-friendly RuntimeErrors."""
         error_str = str(exc)
+        error_l = error_str.lower()
 
         # Network / DNS errors
         if (
@@ -111,6 +113,9 @@ class GeminiService(LLMService):
             or "ConnectTimeout" in error_str
             or "ConnectionRefused" in error_str
             or "NewConnectionError" in error_str
+            or "winerror 10060" in error_l
+            or "failed to respond" in error_l
+            or "connectex" in error_l
         ):
             raise RuntimeError(
                 "Network connection failed.\n\n"
@@ -135,7 +140,7 @@ class GeminiService(LLMService):
                 "Cloud project (they share one quota).\n\n"
                 "To get a separate quota, create a NEW project at:\n"
                 "  https://aistudio.google.com/\n"
-                "  → Get API key → Create in NEW project\n\n"
+                "  Ã¢â€ â€™ Get API key Ã¢â€ â€™ Create in NEW project\n\n"
                 "Or wait until tomorrow (quota resets daily)."
             ) from exc
 
@@ -144,9 +149,9 @@ class GeminiService(LLMService):
             raise RuntimeError(
                 f"Model '{self._model_name}' was not found.\n\n"
                 "Go to Settings and pick a valid model, e.g.:\n"
-                "  • gemini-2.0-flash\n"
-                "  • gemini-2.5-flash\n"
-                "  • gemini-1.5-flash"
+                "  - gemini-3-flash-preview\n"
+                "  - gemini-3.1-flash-lite-preview\n"
+                "  - gemini-2.5-flash"
             ) from exc
 
         # API key invalid
@@ -162,3 +167,5 @@ class GeminiService(LLMService):
             ) from exc
 
         raise
+
+
