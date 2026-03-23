@@ -15,6 +15,8 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from PIL import Image
+
 logger = logging.getLogger(__name__)
 
 from PyQt6.QtCore import pyqtSignal, Qt
@@ -28,10 +30,32 @@ from PyQt6.QtWidgets import (
 
 from config import TEMP_DIR
 from models.question import Question, OptionItem, OptionType, Figure
+from services.image_service import ImageService
 from ui.clipboard_utils import save_clipboard_image
 
 
 LABEL_LETTERS = ["A", "B", "C", "D", "E"]
+
+
+def _prepare_manual_image(src_path: Path, prefix: str) -> Optional[Path]:
+    """Apply the same scan-cleaning pipeline for manually added images."""
+    try:
+        if not src_path.exists():
+            return None
+
+        TEMP_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = TEMP_DIR / f"{prefix}_{uuid.uuid4().hex[:8]}.png"
+
+        with Image.open(src_path) as src:
+            cleaned = ImageService._preserve_scan_quality(src)
+            cleaned = ImageService._clean_scan_background(cleaned)
+            cleaned = ImageService._trim_edge_noise(cleaned)
+            cleaned.save(out_path, "PNG")
+
+        return out_path
+    except Exception as exc:
+        logger.warning("Manual image cleaning failed for %s: %s", src_path, exc)
+        return None
 
 
 class _PasteAwareLineEdit(QLineEdit):
@@ -64,30 +88,34 @@ class OptionEditor(QFrame):
 
     changed = pyqtSignal()
     delete_requested = pyqtSignal()
+    row_geometry_changed = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._option_type = OptionType.TEXT
         self._image_path: Optional[Path] = None
-        self.setMinimumHeight(32)
+        self.setObjectName("optionRow")
+        self.setMinimumHeight(42)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._setup_ui()
 
     def _setup_ui(self) -> None:
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 2, 4, 2)
-        layout.setSpacing(8)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(10)
 
         # Type selector
         self._type_combo = QComboBox()
         self._type_combo.addItems(["Text", "Image"])
-        self._type_combo.setFixedWidth(70)
+        self._type_combo.setFixedWidth(86)
+        self._type_combo.setMinimumHeight(30)
         self._type_combo.currentIndexChanged.connect(self._on_type_changed)
         layout.addWidget(self._type_combo)
 
         # Text input — uses custom subclass that intercepts Ctrl+V with image
         self._text_edit = _PasteAwareLineEdit()
         self._text_edit.setPlaceholderText("Option text (LaTeX ok: $...$). Ctrl+V to paste image.")
+        self._text_edit.setMinimumHeight(30)
         self._text_edit.textChanged.connect(lambda: self.changed.emit())
         self._text_edit.image_paste_requested.connect(self._do_image_paste)
         layout.addWidget(self._text_edit, stretch=1)
@@ -105,12 +133,15 @@ class OptionEditor(QFrame):
         layout.addWidget(self._image_browse_btn)
 
         # Delete button
-        self._del_btn = QPushButton("\u2715")
-        self._del_btn.setFixedSize(24, 24)
+        self._del_btn = QPushButton("Delete")
         self._del_btn.setObjectName("btnDanger")
+        self._del_btn.setMinimumHeight(30)
+        self._del_btn.setMinimumWidth(74)
         self._del_btn.setToolTip("Remove this option")
         self._del_btn.clicked.connect(self.delete_requested.emit)
         layout.addWidget(self._del_btn)
+
+        self._adjust_row_height()
 
     # ── Ctrl+V paste ───────────────────────────────────────────
 
@@ -135,7 +166,8 @@ class OptionEditor(QFrame):
         try:
             saved = save_clipboard_image(prefix="opt")
             if saved and saved.exists():
-                self._image_path = saved
+                prepared = _prepare_manual_image(saved, prefix="opt")
+                self._image_path = prepared if prepared else saved
                 pix = QPixmap(str(self._image_path))
                 scaled = pix.scaledToHeight(46, Qt.TransformationMode.SmoothTransformation)
                 self._image_label.setPixmap(scaled)
@@ -151,7 +183,16 @@ class OptionEditor(QFrame):
         self._text_edit.setVisible(not is_image)
         self._image_label.setVisible(is_image)
         self._image_browse_btn.setVisible(is_image)
+        self._adjust_row_height()
         self.changed.emit()
+
+    def _adjust_row_height(self) -> None:
+        if self._option_type == OptionType.IMAGE:
+            self.setMinimumHeight(68)
+        else:
+            self.setMinimumHeight(42)
+        self.updateGeometry()
+        self.row_geometry_changed.emit()
 
     def _on_browse_image(self) -> None:
         """Open file dialog to set option image."""
@@ -162,10 +203,14 @@ class OptionEditor(QFrame):
         if path:
             src = Path(path)
             if src.exists():
-                TEMP_DIR.mkdir(parents=True, exist_ok=True)
-                dest = TEMP_DIR / f"opt_{uuid.uuid4().hex[:8]}.png"
-                shutil.copy2(src, dest)
-                self._image_path = dest
+                prepared = _prepare_manual_image(src, prefix="opt")
+                if prepared is not None:
+                    self._image_path = prepared
+                else:
+                    TEMP_DIR.mkdir(parents=True, exist_ok=True)
+                    dest = TEMP_DIR / f"opt_{uuid.uuid4().hex[:8]}.png"
+                    shutil.copy2(src, dest)
+                    self._image_path = dest
                 pix = QPixmap(str(self._image_path))
                 scaled = pix.scaledToHeight(46, Qt.TransformationMode.SmoothTransformation)
                 self._image_label.setPixmap(scaled)
@@ -288,7 +333,8 @@ class FigureItemWidget(QFrame):
         try:
             saved = save_clipboard_image(prefix="fig")
             if saved and saved.exists():
-                self._fig.image_path = saved
+                prepared = _prepare_manual_image(saved, prefix="fig")
+                self._fig.image_path = prepared if prepared else saved
                 self._update_thumb()
                 self.changed.emit()
         except Exception:
@@ -303,10 +349,14 @@ class FigureItemWidget(QFrame):
         if path:
             src = Path(path)
             if src.exists():
-                TEMP_DIR.mkdir(parents=True, exist_ok=True)
-                dest = TEMP_DIR / f"fig_replace_{uuid.uuid4().hex[:8]}.png"
-                shutil.copy2(src, dest)
-                self._fig.image_path = dest
+                prepared = _prepare_manual_image(src, prefix="fig_replace")
+                if prepared is not None:
+                    self._fig.image_path = prepared
+                else:
+                    TEMP_DIR.mkdir(parents=True, exist_ok=True)
+                    dest = TEMP_DIR / f"fig_replace_{uuid.uuid4().hex[:8]}.png"
+                    shutil.copy2(src, dest)
+                    self._fig.image_path = dest
                 self._update_thumb()
                 self.changed.emit()
 
@@ -494,9 +544,11 @@ class EditorWidget(QWidget):
         form.addLayout(opt_header)
 
         self._option_list = QListWidget()
+        self._option_list.setObjectName("optionEditorList")
         self._option_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self._option_list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self._option_list.setMinimumHeight(220)
+        self._option_list.setSpacing(4)
         form.addWidget(self._option_list)
 
         form.addStretch()
@@ -510,7 +562,8 @@ class EditorWidget(QWidget):
                 return
             saved = save_clipboard_image(prefix="fig")
             if saved and saved.exists():
-                fig = Figure(bbox=None, image_path=saved, caption="")
+                prepared = _prepare_manual_image(saved, prefix="fig")
+                fig = Figure(bbox=None, image_path=prepared if prepared else saved, caption="")
                 self._current_question.figures.append(fig)
                 self._sync_figure_list()
                 self._on_field_changed()
@@ -526,11 +579,23 @@ class EditorWidget(QWidget):
         item = QListWidgetItem()
         editor = OptionEditor()
         editor.changed.connect(self._on_field_changed)
+        editor.row_geometry_changed.connect(lambda e=editor: self._refresh_option_item_size(e))
         editor.delete_requested.connect(lambda e=editor: self._on_option_delete(e))
-        item.setSizeHint(editor.sizeHint().expandedTo(editor.minimumSizeHint()))
         self._option_list.addItem(item)
         self._option_list.setItemWidget(item, editor)
+        self._refresh_option_item_size(editor)
         self._on_field_changed()
+
+    def _refresh_option_item_size(self, editor: OptionEditor) -> None:
+        if not self._option_list:
+            return
+        for i in range(self._option_list.count()):
+            item = self._option_list.item(i)
+            if item and self._option_list.itemWidget(item) is editor:
+                hint = editor.sizeHint().expandedTo(editor.minimumSizeHint())
+                hint.setHeight(max(hint.height(), editor.minimumHeight()))
+                item.setSizeHint(hint)
+                return
 
     def _on_option_delete(self, editor: OptionEditor) -> None:
         """Remove an option when its delete button (✕) is clicked."""
@@ -557,11 +622,13 @@ class EditorWidget(QWidget):
         if not src.exists():
             return
 
-        TEMP_DIR.mkdir(parents=True, exist_ok=True)
-        dest = TEMP_DIR / f"{self._current_question.id}_fig_manual_{len(self._current_question.figures)}.png"
-        shutil.copy2(src, dest)
+        prepared = _prepare_manual_image(src, prefix=f"{self._current_question.id}_fig_manual")
+        if prepared is None:
+            TEMP_DIR.mkdir(parents=True, exist_ok=True)
+            prepared = TEMP_DIR / f"{self._current_question.id}_fig_manual_{len(self._current_question.figures)}.png"
+            shutil.copy2(src, prepared)
 
-        fig = Figure(bbox=None, image_path=dest, caption="")
+        fig = Figure(bbox=None, image_path=prepared, caption="")
         self._current_question.figures.append(fig)
         self._sync_figure_list()
         self._on_field_changed()
@@ -615,10 +682,11 @@ class EditorWidget(QWidget):
                 editor = OptionEditor()
                 editor.load_option(opt)
                 editor.changed.connect(self._on_field_changed)
+                editor.row_geometry_changed.connect(lambda e=editor: self._refresh_option_item_size(e))
                 editor.delete_requested.connect(lambda e=editor: self._on_option_delete(e))
-                item.setSizeHint(editor.sizeHint().expandedTo(editor.minimumSizeHint()))
                 self._option_list.addItem(item)
                 self._option_list.setItemWidget(item, editor)
+                self._refresh_option_item_size(editor)
         finally:
             self._loading = False
 

@@ -79,6 +79,9 @@ QPushButton#btnSecondary:hover {
 
 QPushButton#btnDanger {
     background-color: #dc2626;
+    color: #ffffff;
+    border: 1px solid #b91c1c;
+    padding: 6px 12px;
 }
 
 QPushButton#btnDanger:hover {
@@ -98,7 +101,7 @@ QFrame#dropZone {
     background-color: #ffffff;
     border: 2px dashed #94a3b8;
     border-radius: 12px;
-    min-height: 180px;
+    min-height: 230px;
 }
 
 QFrame#dropZone:hover {
@@ -116,7 +119,7 @@ QFrame#dropZoneActive {
     background-color: #dbeafe;
     border: 2px dashed #2563eb;
     border-radius: 12px;
-    min-height: 180px;
+    min-height: 230px;
 }
 
 /* ── Cards / Panels ────────────────────────────────────────── */
@@ -171,6 +174,32 @@ QListWidget::item:hover {
     background-color: #f8fafc;
 }
 
+
+/* Option editor list: item widgets control their own spacing */
+QListWidget#optionEditorList {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 6px;
+}
+
+QListWidget#optionEditorList::item {
+    padding: 0px;
+    margin: 0px;
+    border: none;
+}
+
+QListWidget#optionEditorList::item:selected {
+    background: transparent;
+    border: none;
+}
+
+QFrame#optionRow {
+    background-color: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+}
+
 /* ── Text Editor ───────────────────────────────────────────── */
 QTextEdit {
     background-color: #ffffff;
@@ -199,6 +228,44 @@ QLineEdit {
 QLineEdit:focus {
     border-color: #2563eb;
     outline: none;
+}
+
+QComboBox, QSpinBox {
+    background-color: #ffffff;
+    color: #0f172a;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    padding: 6px 10px;
+}
+
+QComboBox:focus, QSpinBox:focus {
+    border-color: #2563eb;
+}
+
+QComboBox QLineEdit {
+    background: transparent;
+    color: #0f172a;
+    selection-background-color: #bfdbfe;
+    selection-color: #1e293b;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #ffffff;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
+    selection-background-color: #dbeafe;
+    selection-color: #1e3a8a;
+    outline: 0;
+}
+
+QComboBox QAbstractItemView::item {
+    min-height: 26px;
+    padding: 4px 8px;
+}
+
+QComboBox QAbstractItemView::item:hover {
+    background-color: #eff6ff;
+    color: #1e3a8a;
 }
 
 /* ── Labels ────────────────────────────────────────────────── */
@@ -310,3 +377,4 @@ QTabBar::tab:hover {
     background-color: #e2e8f0;
 }
 """
+

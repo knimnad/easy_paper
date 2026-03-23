@@ -6,11 +6,11 @@ Allows selecting a question for editing/preview, reordering, and deletion.
 
 from __future__ import annotations
 
+import re
 from PyQt6.QtCore import pyqtSignal, Qt
-from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QPushButton, QAbstractItemView,
+    QListWidgetItem, QPushButton, QAbstractItemView, QSizePolicy, QStyle,
 )
 
 from models.question import Question
@@ -58,31 +58,34 @@ class QuestionListWidget(QWidget):
 
         # Buttons
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(6)
+        btn_row.setSpacing(8)
 
-        self._move_up_btn = QPushButton("\u25B2 Up")
+        btn_h = 38
+
+        self._move_up_btn = QPushButton("Up")
         self._move_up_btn.setObjectName("btnSecondary")
-        self._move_up_btn.setFixedWidth(70)
+        self._move_up_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowUp))
+        self._move_up_btn.setMinimumHeight(btn_h)
+        self._move_up_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._move_up_btn.clicked.connect(self._move_up)
-        btn_row.addWidget(self._move_up_btn)
+        btn_row.addWidget(self._move_up_btn, 1)
 
-        self._move_down_btn = QPushButton("\u25BC Down")
+        self._move_down_btn = QPushButton("Down")
         self._move_down_btn.setObjectName("btnSecondary")
-        self._move_down_btn.setFixedWidth(70)
+        self._move_down_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowDown))
+        self._move_down_btn.setMinimumHeight(btn_h)
+        self._move_down_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._move_down_btn.clicked.connect(self._move_down)
-        btn_row.addWidget(self._move_down_btn)
-
-        btn_row.addStretch()
+        btn_row.addWidget(self._move_down_btn, 1)
 
         self._delete_btn = QPushButton("Delete")
         self._delete_btn.setObjectName("btnDanger")
-        self._delete_btn.setFixedWidth(80)
+        self._delete_btn.setMinimumHeight(btn_h)
+        self._delete_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._delete_btn.clicked.connect(self._on_delete)
-        btn_row.addWidget(self._delete_btn)
+        btn_row.addWidget(self._delete_btn, 1)
 
         layout.addLayout(btn_row)
-
-    # ── Public API ─────────────────────────────────────────────
 
     def add_question(self, question: Question) -> None:
         """Add a question to the list."""
@@ -90,7 +93,7 @@ class QuestionListWidget(QWidget):
         num = question.number if question.number > 0 else self._list.count() + 1
         question.number = num
 
-        item = QListWidgetItem(f"Q{num}: {self._truncate(question.text, 50)}")
+        item = QListWidgetItem(f"Q{num}: {self._truncate(self._sanitize_for_list(question.text), 50)}")
         item.setData(Qt.ItemDataRole.UserRole, question.id)
         self._list.addItem(item)
         self._list.setCurrentItem(item)
@@ -103,7 +106,7 @@ class QuestionListWidget(QWidget):
             item = self._list.item(i)
             if item and item.data(Qt.ItemDataRole.UserRole) == question.id:
                 num = question.number if question.number > 0 else i + 1
-                item.setText(f"Q{num}: {self._truncate(question.text, 50)}")
+                item.setText(f"Q{num}: {self._truncate(self._sanitize_for_list(question.text), 50)}")
                 break
 
     def remove_question(self, question_id: str) -> None:
@@ -138,8 +141,6 @@ class QuestionListWidget(QWidget):
         self._list.clear()
         self._questions.clear()
         self._update_count()
-
-    # ── Internals ──────────────────────────────────────────────
 
     def _on_selection_changed(self, current: QListWidgetItem, previous) -> None:
         if current:
@@ -177,7 +178,7 @@ class QuestionListWidget(QWidget):
                 q = self._questions.get(qid)
                 if q:
                     q.number = i + 1
-                    item.setText(f"Q{i + 1}: {self._truncate(q.text, 50)}")
+                    item.setText(f"Q{i + 1}: {self._truncate(self._sanitize_for_list(q.text), 50)}")
 
     def _update_count(self) -> None:
         n = self._list.count()
@@ -187,3 +188,49 @@ class QuestionListWidget(QWidget):
     def _truncate(text: str, max_len: int) -> str:
         text = text.replace("\n", " ").strip()
         return text[:max_len] + "..." if len(text) > max_len else text
+
+    @staticmethod
+    def _sanitize_for_list(text: str) -> str:
+        """Convert raw LLM question text to a clean one-line sidebar preview."""
+        s = (text or "")
+
+        # Normalize whitespace/newlines early.
+        s = s.replace("\r\n", "\n").replace("\r", "\n")
+        s = " ".join(part for part in s.split("\n") if part.strip())
+
+        # Remove markdown emphasis markers.
+        s = s.replace("**", "").replace("__", "")
+
+        # Normalize escaped backslashes from JSON/LLM output.
+        s = s.replace("\\\\", "\\")
+
+        # Convert simple LaTeX math delimiters $...$ / $$...$$ to plain content.
+        s = re.sub(r"\$\$(.+?)\$\$", r"\1", s)
+        s = re.sub(r"\$(.+?)\$", r"\1", s)
+
+        # Convert a few common LaTeX constructs to readable plain text.
+        s = re.sub(r"\\text\{([^{}]*)\}", r"\1", s)
+        s = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"(\1/\2)", s)
+        s = re.sub(r"\\sqrt\{([^{}]+)\}", r"sqrt(\1)", s)
+
+        symbol_map = {
+            r"\alpha": "alpha",
+            r"\beta": "beta",
+            r"\gamma": "gamma",
+            r"\delta": "delta",
+            r"\theta": "theta",
+            r"\mu": "mu",
+            r"\omega": "omega",
+            r"\pi": "pi",
+        }
+        for k, v in symbol_map.items():
+            s = s.replace(k, v)
+
+        # Drop remaining standalone LaTeX commands and braces.
+        s = re.sub(r"\\[A-Za-z]+", "", s)
+        s = s.replace("{", "").replace("}", "")
+
+        # Collapse duplicated spaces and tidy punctuation spacing.
+        s = re.sub(r"\s+", " ", s).strip()
+        s = re.sub(r"\s+([,.;:!?])", r"\1", s)
+        return s

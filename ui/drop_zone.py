@@ -16,7 +16,7 @@ from PyQt6.QtGui import (
     QKeyEvent, QKeySequence, QMouseEvent,
 )
 from PyQt6.QtWidgets import (
-    QFrame, QVBoxLayout, QLabel, QPushButton, QFileDialog,
+    QFrame, QVBoxLayout, QLabel, QPushButton, QFileDialog, QSizePolicy,
 )
 
 from ui.clipboard_utils import clipboard_has_image, save_clipboard_image
@@ -39,45 +39,47 @@ class DropZone(QFrame):
         self.setObjectName("dropZone")
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setMinimumHeight(200)
+        self.setMinimumHeight(230)
         self._setup_ui()
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.setSpacing(12)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        layout.setSpacing(8)
 
-        # Icon / emoji label
-        self._icon_label = QLabel("\U0001f4e4")  # 📤
+        self._icon_label = QLabel("\U0001f4e4")
         self._icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon_font = QFont()
-        icon_font.setPointSize(36)
+        icon_font.setPointSize(28)
         self._icon_label.setFont(icon_font)
         layout.addWidget(self._icon_label)
 
-        # Instruction text
         self._text_label = QLabel(
-            "Drag & drop, Browse, or click here and Ctrl+V to paste"
+            "Drag & drop, Browse, or click here\nand Ctrl+V to paste"
         )
         self._text_label.setObjectName("subheading")
         self._text_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._text_label.setWordWrap(True)
+        self._text_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         layout.addWidget(self._text_label)
 
-        self._hint_label = QLabel("Supports PNG, JPG, BMP, TIFF, WebP — or paste from Snipping Tool / screenshot")
+        self._hint_label = QLabel(
+            "Supports PNG, JPG, BMP, TIFF, WebP\nor paste from Snipping Tool / screenshot"
+        )
         self._hint_label.setObjectName("muted")
         self._hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._hint_label.setWordWrap(True)
+        self._hint_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         layout.addWidget(self._hint_label)
 
-        # Browse button
         self._browse_btn = QPushButton("Browse Files")
         self._browse_btn.setObjectName("btnSecondary")
-        self._browse_btn.setFixedWidth(160)
+        self._browse_btn.setFixedWidth(180)
+        self._browse_btn.setMinimumHeight(38)
         self._browse_btn.clicked.connect(self._open_file_dialog)
         layout.addWidget(self._browse_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        # Preview thumbnail (hidden by default)
         self._preview = QLabel()
         self._preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._preview.setVisible(False)
@@ -89,8 +91,6 @@ class DropZone(QFrame):
         self._filename_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._filename_label.setVisible(False)
         layout.addWidget(self._filename_label)
-
-    # ── Click to focus + Ctrl+V paste ─────────────────────────
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         """Grab focus when the zone is clicked (so Ctrl+V works)."""
@@ -112,8 +112,6 @@ class DropZone(QFrame):
         saved = save_clipboard_image(prefix="scan")
         if saved and saved.exists():
             self._handle_file(str(saved))
-
-    # ── Drag and Drop ──────────────────────────────────────────
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
@@ -144,8 +142,6 @@ class DropZone(QFrame):
                 return
         event.ignore()
 
-    # ── File dialog ────────────────────────────────────────────
-
     def _open_file_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -156,13 +152,10 @@ class DropZone(QFrame):
         if path:
             self._handle_file(path)
 
-    # ── Handle uploaded file ───────────────────────────────────
-
     def _handle_file(self, file_path: str) -> None:
         """Show preview and emit signal."""
         p = Path(file_path)
 
-        # Update preview thumbnail
         pixmap = QPixmap(file_path)
         if not pixmap.isNull():
             scaled = pixmap.scaledToHeight(
