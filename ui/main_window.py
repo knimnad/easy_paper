@@ -183,11 +183,6 @@ class MainWindow(QMainWindow):
         self._act_new.triggered.connect(self._on_new_paper)
         toolbar.addAction(self._act_new)
 
-        self._act_export = QAction("Export DOCX", self)
-        self._act_export.setToolTip("Generate and save the exam paper as DOCX")
-        self._act_export.triggered.connect(self._on_export_docx)
-        toolbar.addAction(self._act_export)
-
         toolbar.addSeparator()
 
         self._act_settings = QAction("Settings", self)
