@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QObject
-from PyQt6.QtGui import QAction, QIcon
+from PyQt6.QtGui import QAction, QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
     QToolBar, QStatusBar, QFileDialog, QMessageBox, QProgressBar,
@@ -21,13 +21,12 @@ from PyQt6.QtWidgets import (
 )
 
 from config import (
-    load_settings, save_settings, APP_NAME, APP_VERSION, TEMP_DIR,
+    load_settings, save_settings, APP_NAME, TEMP_DIR,
     A4_WIDTH_MM, A4_HEIGHT_MM,
 )
 from models.question import Question, FigureLayout, SideOptionPlacement
 from services.llm_service import LLMService
 from services.gemini_service import GeminiService
-from services.groq_service import GroqService
 from services.image_service import ImageService
 from services.docx_service import DocxService
 from ui.drop_zone import DropZone
@@ -89,7 +88,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
+        self.setWindowTitle(f"{APP_NAME} - Powered by Google Gemini")
         self.setMinimumSize(1100, 700)
         self.resize(1280, 780)
 
@@ -101,16 +100,7 @@ class MainWindow(QMainWindow):
             api_key=self._settings.get("gemini_api_key", ""),
             model_name=self._settings.get("gemini_model", "gemini-2.5-flash"),
         )
-        self._groq = GroqService(
-            api_key=self._settings.get("groq_api_key", ""),
-            model_name=self._settings.get(
-                "groq_model",
-                "meta-llama/llama-4-scout-17b-16e-instruct",
-            ),
-        )
-        self._active_provider: str = self._settings.get(
-            "active_provider", "gemini"
-        )
+        self._active_provider: str = "gemini"
         self._image_svc = ImageService()
         self._docx_svc = self._create_docx_service()
 
@@ -147,9 +137,7 @@ class MainWindow(QMainWindow):
 
     @property
     def _llm_service(self) -> LLMService:
-        """Return whichever LLM service is currently active."""
-        if self._active_provider == "groq":
-            return self._groq
+        """Gemini is the only active LLM service."""
         return self._gemini
 
     # â”€â”€ Service factory â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -167,7 +155,6 @@ class MainWindow(QMainWindow):
         toolbar = QToolBar("Main Toolbar")
         toolbar.setMovable(False)
         self.addToolBar(toolbar)
-
         # App title
         title_label = QLabel(f"  {APP_NAME}  ")
         title_label.setStyleSheet(
@@ -269,8 +256,42 @@ class MainWindow(QMainWindow):
 
     def _setup_statusbar(self) -> None:
         self._statusbar = QStatusBar()
+        self._statusbar.setFixedHeight(34)
         self.setStatusBar(self._statusbar)
-        self._statusbar.showMessage("Ready â€” drop an image to get started")
+
+        # Center branding row in the status bar.
+        self._status_brand = QWidget()
+        brand_layout = QHBoxLayout(self._status_brand)
+        brand_layout.setContentsMargins(0, 0, 0, 0)
+        brand_layout.setSpacing(8)
+
+        brand_text = QLabel("Developed by")
+        brand_text.setStyleSheet("color: #d7e7ff; font-weight: 600;")
+        brand_layout.addWidget(brand_text)
+
+        brand_logo = QLabel()
+        logo_path = Path(__file__).resolve().parent.parent / "assets" / "systemlake_logo.png"
+        if logo_path.exists():
+            logo_pix = QPixmap(str(logo_path))
+            if not logo_pix.isNull():
+                brand_logo.setPixmap(
+                    logo_pix.scaledToHeight(
+                        22,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                )
+            else:
+                brand_logo.setText("SystemLake")
+                brand_logo.setStyleSheet("color: #72c4ff; font-weight: 700;")
+        else:
+            brand_logo.setText("SystemLake")
+            brand_logo.setStyleSheet("color: #72c4ff; font-weight: 700;")
+        brand_layout.addWidget(brand_logo)
+        brand_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self._statusbar.addPermanentWidget(self._status_brand, 1)
+
+        self._statusbar.showMessage("Ready - drop an image to get started")
 
     # â”€â”€ Slot: Image dropped â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -281,13 +302,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "File Not Found", f"Cannot find: {file_path}")
             return
 
-        # Check API key for the active provider
-        if self._active_provider == "groq":
-            key_name = "groq_api_key"
-            provider_label = "Groq"
-        else:
-            key_name = "gemini_api_key"
-            provider_label = "Gemini"
+        # Gemini-only key check
+        key_name = "gemini_api_key"
+        provider_label = "Gemini"
 
         if not self._settings.get(key_name):
             QMessageBox.warning(
@@ -296,8 +313,7 @@ class MainWindow(QMainWindow):
                 f"No {provider_label} API key is configured.\n\n"
                 f"Please set '{key_name}' in\n"
                 f"  ~/.easy_paper/settings.json\n"
-                f"or set the environment variable "
-                f"{'GROQ_API_KEY' if self._active_provider == 'groq' else 'GEMINI_API_KEY'}.",
+                "or set the environment variable GEMINI_API_KEY.",
             )
             return
 
@@ -623,7 +639,7 @@ class MainWindow(QMainWindow):
         self._preview.clear()
         self._paper_preview.set_questions([])
         self._drop_zone.reset()
-        self._statusbar.showMessage("Ready â€” drop an image to get started")
+        self._statusbar.showMessage("Ready - drop an image to get started")
 
     # â”€â”€ Slot: Settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -633,30 +649,12 @@ class MainWindow(QMainWindow):
         if dialog.exec():
             new_settings = dialog.get_settings()
             self._settings = new_settings
+            self._active_provider = "gemini"
+            model = new_settings.get("gemini_model", "gemini-2.5-flash")
+            self._gemini.update_model(model)
 
-            # Switch active provider
-            self._active_provider = new_settings.get(
-                "active_provider", "gemini"
-            )
-
-            # Update the model on the active service
-            if self._active_provider == "groq":
-                model = new_settings.get(
-                    "groq_model",
-                    "meta-llama/llama-4-scout-17b-16e-instruct",
-                )
-                self._groq.update_model(model)
-            else:
-                model = new_settings.get(
-                    "gemini_model", "gemini-2.5-flash"
-                )
-                self._gemini.update_model(model)
-
-            provider_label = (
-                "Groq" if self._active_provider == "groq" else "Gemini"
-            )
             self._statusbar.showMessage(
-                f"Settings saved â€” provider: {provider_label}, model: {model}"
+                f"Settings saved - provider: Gemini, model: {model}"
             )
 
     # â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

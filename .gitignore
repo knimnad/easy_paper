@@ -29,3 +29,9 @@ temp/
 Thumbs.db
 .DS_Store
 desktop.ini
+
+# Licensing artifacts
+license_keys/
+licenses/
+*.license
+*.license.json

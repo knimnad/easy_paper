@@ -9,9 +9,11 @@ import sys
 import logging
 from pathlib import Path
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QDialog
 from PyQt6.QtCore import Qt
 
+from services.license_service import LicenseService
+from ui.license_dialog import LicenseDialog
 from ui.main_window import MainWindow
 from config import APP_NAME, TEMP_DIR
 
@@ -51,6 +53,16 @@ def main() -> None:
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("EasyPaper")
 
+    license_service = LicenseService()
+    if license_service.should_enforce():
+        license_result = license_service.validate_installed_license()
+        if not license_result.is_valid:
+            logger.warning("License check failed: %s", license_result.status.value)
+            dialog = LicenseDialog(license_service, license_result)
+            if dialog.exec() != int(QDialog.DialogCode.Accepted):
+                logger.warning("Application closed because activation was not completed.")
+                sys.exit(2)
+
     window = MainWindow()
     window.show()
 
@@ -69,3 +81,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+

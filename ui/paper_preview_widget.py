@@ -311,8 +311,10 @@ class PaperPreviewWidget(QWidget):
 
     def _compute_page_metrics(self) -> tuple[float, float, float]:
         """Return (page_width_px, page_height_px, margin_px) for A4 simulation."""
-        viewport_w = max(1, self._browser.viewport().width())
-        page_w = max(620.0, float(viewport_w - 24))
+        # Use widget width instead of viewport width so pagination does not
+        # shift when scrollbars appear/disappear between preview and export.
+        browser_w = max(1, self._browser.width())
+        page_w = max(620.0, float(browser_w - 24))
         page_h = page_w * (A4_HEIGHT_MM / A4_WIDTH_MM)
         margin_px = page_w * (PAGE_MARGIN_MM / A4_WIDTH_MM)
         return page_w, page_h, margin_px
@@ -343,9 +345,9 @@ class PaperPreviewWidget(QWidget):
         self._browser.set_page_height_px(page_h)
 
         # Requested effective paper margin and inner padding in mm.
-        margin_inner = float(page_w * (12.0 / A4_WIDTH_MM))
+        margin_inner = float(page_w * (10.0 / A4_WIDTH_MM))
         frame_border_px = 1.0
-        frame_inner_pad_px = float(page_w * (6.0 / A4_WIDTH_MM))
+        frame_inner_pad_px = float(page_w * (4.0 / A4_WIDTH_MM))
 
         frame_w = max(320.0, page_w - (2.0 * margin_inner))
         frame_h = max(420.0, page_h - (2.0 * margin_inner))
@@ -370,8 +372,13 @@ class PaperPreviewWidget(QWidget):
         block_html = [self._build_question_html(q, font, size) for q in self._questions]
         header_h = self._measure_html_height(first_page_header_html, font, size, content_w) + 4.0
 
-        usable_first = max(80.0, content_h - header_h - 4.0)
-        usable_other = max(80.0, content_h - 4.0)
+        # Keep a small safety pad so late image/layout settling does not cause
+        # a question block to spill across page boundaries.
+        safety_pad = max(8.0, float(size) * 0.75)
+
+        # First-page candidate height includes header HTML already.
+        usable_first = max(80.0, content_h - safety_pad)
+        usable_other = max(80.0, content_h - safety_pad)
 
         pages: list[list[str]] = []
         current: list[str] = []
@@ -408,13 +415,13 @@ class PaperPreviewWidget(QWidget):
                 usable_other,
             )
 
-        html_parts: list[str] = ['<div style="margin: 0; padding: 0; background: #fff;">']
+        html_parts: list[str] = ['<div style="margin: 0; padding: 0; background: #fff; font-size: 0; line-height: 0;">']
         rendered_pages: list[str] = []
         for page_idx, page_blocks in enumerate(pages):
             page_parts: list[str] = []
             page_parts.append(
                 f'<div style="width: {page_w:.1f}px; height: {page_h:.1f}px; margin: 0 auto; '
-                'background: #fff; box-sizing: border-box;">'
+                'background: #fff; box-sizing: border-box; display: block;">'
             )
             page_parts.append(
                 f'<div style="width: {frame_w:.1f}px; height: {frame_h:.1f}px; '
@@ -438,7 +445,7 @@ class PaperPreviewWidget(QWidget):
         html_parts.append('</div>')
         self._rendered_page_html = rendered_pages
         self._render_page_size = QSizeF(page_w, page_h)
-        self._browser.setHtml('\n'.join(html_parts))
+        self._browser.setHtml(''.join(html_parts))
         doc = self._browser.document()
         doc.setPageSize(QSizeF(page_w, page_h))
 
@@ -648,7 +655,7 @@ class PaperPreviewWidget(QWidget):
 
         block_html = '\n'.join(parts)
         return (
-            '<div style="break-inside: avoid; page-break-inside: avoid; margin: 0; padding: 0;">'
+            '<div style="display: block; break-inside: avoid; page-break-inside: avoid; margin: 0; padding: 0; overflow: hidden;">'
             f'{block_html}'
             '</div>'
         )

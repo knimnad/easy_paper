@@ -32,8 +32,8 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
-        'matplotlib', 'scipy', 'pandas', 'tkinter',
-        'pytest', 'unittest',
+        'scipy', 'pandas', 'tkinter',
+        'pytest',
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
